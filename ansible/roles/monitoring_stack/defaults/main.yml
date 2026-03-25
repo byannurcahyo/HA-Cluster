@@ -1,0 +1,119 @@
+---
+# ============================================================================
+# Default Variables untuk Monitoring Stack Role
+# ============================================================================
+# Role ini menggabungkan instalasi dan konfigurasi monitoring stack lengkap:
+#   1. Prometheus - Time-series database untuk metrics
+#   2. Pushgateway - Gateway untuk metrics dari batch jobs/cron
+#   3. Grafana - Dashboard visualization tool
+#   4. Nginx - Reverse proxy untuk akses web
+#
+# Catatan Pembelajaran:
+# Di awal, saya pakai HAProxy untuk reverse proxy monitoring, tapi ternyata
+# Nginx lebih cocok untuk static content dan websocket (yang dipakai Grafana).
+# Jadi saya migrasi ke Nginx. Keempat komponen ini selalu deploy bersamaan
+# sebagai "monitoring stack", jadi lebih masuk akal dijadikan satu role.
+# ============================================================================
+
+# --- Prometheus Configuration ---
+# Prometheus adalah TSDB (Time-Series Database) untuk simpan metrics.
+# Metrics di-scrape dari berbagai exporters (node_exporter, postgres_exporter, dll)
+prometheus_version: "2.54.1"
+prometheus_arch: "linux-amd64"
+prometheus_download_url: "https://github.com/prometheus/prometheus/releases/download/v{{ prometheus_version }}/prometheus-{{ prometheus_version }}.{{ prometheus_arch }}.tar.gz"
+
+prometheus_user: "prometheus"
+prometheus_group: "prometheus"
+
+prometheus_install_dir: "/usr/local/bin"
+prometheus_config_dir: "/etc/prometheus"
+prometheus_data_dir: "/var/lib/prometheus"
+prometheus_rules_dir: "{{ prometheus_config_dir }}/rules"
+
+prometheus_port: 9090
+prometheus_scrape_interval: "15s"  # Scrape metrics setiap 15 detik
+prometheus_evaluation_interval: "15s"  # Evaluate alert rules setiap 15 detik
+prometheus_retention_time: "30d"  # Simpan data 30 hari (setelah itu dihapus)
+prometheus_retention_size: "0"  # 0 = unlimited size
+prometheus_log_level: "info"
+
+# External URL dipakai kalau Prometheus di-akses via reverse proxy
+# Untuk skripsi ini, Prometheus di-expose via Nginx di /prometheus/
+prometheus_external_url: "http://core.{{ domain }}/prometheus/"
+prometheus_route_prefix: "/prometheus/"
+
+# Port untuk berbagai exporters yang akan di-scrape Prometheus
+node_exporter_port: 9100  # System metrics (CPU, RAM, Disk, Network)
+postgres_exporter_port: 9187  # PostgreSQL metrics
+haproxy_exporter_port: 9101  # HAProxy metrics
+patroni_rest_port: 8008  # Patroni HA metrics
+pushgateway_port: 9091  # Pushgateway untuk batch job metrics
+
+prometheus_restart_on_failure: true
+
+# --- Pushgateway Configuration ---
+# Pushgateway adalah gateway untuk accept metrics dari batch jobs atau script
+# yang tidak bisa di-scrape (karena short-lived). Dalam skripsi ini, dipakai
+# untuk core server yang ada di belakang firewall dan tidak bisa di-scrape langsung.
+pushgateway_version: "1.11.2"
+pushgateway_user: pushgateway
+pushgateway_group: pushgateway
+# pushgateway_port: 9091  # sudah didefinisikan di prometheus section
+pushgateway_data_dir: /var/lib/pushgateway
+pushgateway_config_dir: /etc/pushgateway
+pushgateway_systemd_dir: /etc/systemd/system
+
+# --- Grafana Configuration ---
+# Grafana adalah dashboard tool untuk visualisasi metrics dari Prometheus.
+# Versi 11.3.0 adalah versi terbaru saat skripsi ini dibuat (Maret 2026).
+grafana_version: "11.3.0"
+
+grafana_port: 3000
+grafana_address: "0.0.0.0"  # Listen di semua interfaces
+grafana_domain: "core.{{ domain }}"
+grafana_subpath: "/grafana/"  # Grafana di-akses via /grafana/ (bukan root)
+grafana_root_url: "http://{{ grafana_domain }}{{ grafana_subpath }}"
+grafana_serve_from_sub_path: true
+
+# Admin credentials (password disimpan di vault untuk security)
+grafana_admin_user: "admin"
+# grafana_admin_password: set in vault/secrets.yml
+
+# Grafana directories
+grafana_config_dir: "/etc/grafana"
+grafana_data_dir: "/var/lib/grafana"
+grafana_log_dir: "/var/log/grafana"
+grafana_provisioning_dir: "{{ grafana_config_dir }}/provisioning"
+grafana_dashboards_dir: "/var/lib/grafana/dashboards"
+
+# Grafana APT repository (install via package manager, bukan binary)
+grafana_apt_key_url: "https://apt.grafana.com/gpg.key"
+grafana_apt_repo: "deb [signed-by=/usr/share/keyrings/grafana.gpg] https://apt.grafana.com stable main"
+
+# Prometheus datasource (Grafana perlu tahu dimana Prometheus)
+# prometheus_port dan prometheus_route_prefix sudah didefinisikan di atas
+
+# Dashboard source directory (dashboard JSON files dari project kita)
+grafana_dashboards_src: "{{ playbook_dir }}/../../grafana/dashboards/"
+grafana_default_home_dashboard: "{{ grafana_dashboards_dir }}/cluster_overview.json"
+
+# Logging
+grafana_log_mode: "console file"
+grafana_log_level: "info"
+
+# Systemd service resilience (auto-restart kalau crash)
+grafana_restart_policy: "always"
+grafana_restart_sec: "5s"
+grafana_start_limit_interval_sec: "0"
+
+# --- Nginx Configuration ---
+# Nginx dipakai sebagai reverse proxy untuk Grafana dan Prometheus.
+# Alternatifnya adalah akses langsung ke port 3000 (Grafana) dan 9090 (Prometheus),
+# tapi dengan Nginx kita bisa:
+# - Akses via domain name yang lebih readable
+# - HTTPS termination (kalau mau setup SSL nanti)
+# - Rate limiting dan access control
+nginx_monitoring_server_name: "monitoring.{{ domain }}"
+nginx_monitoring_grafana_port: "{{ grafana_port }}"
+nginx_monitoring_prometheus_port: "{{ prometheus_port }}"
+nginx_monitoring_prometheus_prefix: "{{ prometheus_route_prefix }}"

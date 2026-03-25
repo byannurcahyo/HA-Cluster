@@ -1,0 +1,203 @@
+---
+# logical_replication/tasks/mm_triangle.yml
+#
+# Configures full bidirectional (triangle) logical replication.
+# Every node subscribes from every other node = 6 subscriptions total.
+# node1 ↔ node2, node2 ↔ node3, node1 ↔ node3
+
+# ---------------------------------------------------------------------------
+# 1. Wait for all nodes to be running as primary
+# ---------------------------------------------------------------------------
+- name: "mm-triangle: Wait for all nodes to report as primary"
+  ansible.builtin.uri:
+    url: "http://{{ hostvars[item]['ansible_host'] }}:{{ patroni_rest_port }}/primary"
+    method: GET
+    status_code: 200
+    return_content: true
+  register: primary_check
+  until: primary_check.status == 200
+  retries: "{{ patroni_health_check_retries }}"
+  delay: "{{ patroni_health_check_delay }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  tags: [logical, mm-triangle]
+
+# ---------------------------------------------------------------------------
+# 2. Create publications on ALL nodes
+# ---------------------------------------------------------------------------
+- name: "mm-triangle: Render publication SQL for each node"
+  ansible.builtin.template:
+    src: create_publication.sql.j2
+    dest: "/tmp/create_publication_{{ item }}.sql"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  become: true
+  vars:
+    node_name: "{{ item }}"
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  tags: [logical, mm-triangle]
+
+- name: "mm-triangle: Execute publication SQL on each node"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d postgres -f /tmp/create_publication_{{ item }}.sql
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: pub_result
+  changed_when: "'CREATE PUBLICATION' in pub_result.stdout or 'DO' in pub_result.stdout"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  tags: [logical, mm-triangle]
+
+- name: "mm-triangle: Clean up publication SQL files"
+  ansible.builtin.file:
+    path: "/tmp/create_publication_{{ item }}.sql"
+    state: absent
+  become: true
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  tags: [logical, mm-triangle]
+
+# ---------------------------------------------------------------------------
+# 3. Create all 6 bidirectional subscriptions
+#    Each node subscribes from the other 2 nodes.
+# ---------------------------------------------------------------------------
+- name: "mm-triangle: Define all subscription pairs"
+  ansible.builtin.set_fact:
+    triangle_subscriptions:
+      # node1 subscribes from node2
+      - subscriber: "{{ groups['db_nodes'][0] }}"
+        publisher: "{{ groups['db_nodes'][1] }}"
+        sub_name: "sub_{{ groups['db_nodes'][0] }}_from_{{ groups['db_nodes'][1] }}"
+        pub_name: "pub_{{ groups['db_nodes'][1] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][1]] }}"
+      # node1 subscribes from node3
+      - subscriber: "{{ groups['db_nodes'][0] }}"
+        publisher: "{{ groups['db_nodes'][2] }}"
+        sub_name: "sub_{{ groups['db_nodes'][0] }}_from_{{ groups['db_nodes'][2] }}"
+        pub_name: "pub_{{ groups['db_nodes'][2] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][2]] }}"
+      # node2 subscribes from node1
+      - subscriber: "{{ groups['db_nodes'][1] }}"
+        publisher: "{{ groups['db_nodes'][0] }}"
+        sub_name: "sub_{{ groups['db_nodes'][1] }}_from_{{ groups['db_nodes'][0] }}"
+        pub_name: "pub_{{ groups['db_nodes'][0] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][0]] }}"
+      # node2 subscribes from node3
+      - subscriber: "{{ groups['db_nodes'][1] }}"
+        publisher: "{{ groups['db_nodes'][2] }}"
+        sub_name: "sub_{{ groups['db_nodes'][1] }}_from_{{ groups['db_nodes'][2] }}"
+        pub_name: "pub_{{ groups['db_nodes'][2] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][2]] }}"
+      # node3 subscribes from node1
+      - subscriber: "{{ groups['db_nodes'][2] }}"
+        publisher: "{{ groups['db_nodes'][0] }}"
+        sub_name: "sub_{{ groups['db_nodes'][2] }}_from_{{ groups['db_nodes'][0] }}"
+        pub_name: "pub_{{ groups['db_nodes'][0] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][0]] }}"
+      # node3 subscribes from node2
+      - subscriber: "{{ groups['db_nodes'][2] }}"
+        publisher: "{{ groups['db_nodes'][1] }}"
+        sub_name: "sub_{{ groups['db_nodes'][2] }}_from_{{ groups['db_nodes'][1] }}"
+        pub_name: "pub_{{ groups['db_nodes'][1] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][1]] }}"
+  tags: [logical, mm-triangle]
+
+- name: "mm-triangle: Render subscription SQL for each pair"
+  ansible.builtin.template:
+    src: create_subscription_triangle.sql.j2
+    dest: "/tmp/create_subscription_{{ item.sub_name }}.sql"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  become: true
+  vars:
+    sub_name: "{{ item.sub_name }}"
+    pub_name: "{{ item.pub_name }}"
+    publisher_fqdn: "{{ item.publisher_fqdn }}"
+    copy_data: "{{ logical_replication_copy_data }}"
+    origin: "{{ logical_replication_origin }}"
+  delegate_to: "{{ item.subscriber }}"
+  loop: "{{ triangle_subscriptions }}"
+  loop_control:
+    label: "{{ item.sub_name }}"
+  tags: [logical, mm-triangle]
+
+- name: "mm-triangle: Execute subscription SQL on each subscriber"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d postgres -f /tmp/create_subscription_{{ item.sub_name }}.sql
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item.subscriber }}"
+  register: sub_result
+  changed_when: "'CREATE SUBSCRIPTION' in sub_result.stdout or 'already exists' not in sub_result.stdout"
+  loop: "{{ triangle_subscriptions }}"
+  loop_control:
+    label: "{{ item.sub_name }}"
+  tags: [logical, mm-triangle]
+
+- name: "mm-triangle: Clean up subscription SQL files"
+  ansible.builtin.file:
+    path: "/tmp/create_subscription_{{ item.sub_name }}.sql"
+    state: absent
+  become: true
+  delegate_to: "{{ item.subscriber }}"
+  loop: "{{ triangle_subscriptions }}"
+  loop_control:
+    label: "{{ item.sub_name }}"
+  tags: [logical, mm-triangle]
+
+# ---------------------------------------------------------------------------
+# 4. Verify all 6 subscriptions are active
+# ---------------------------------------------------------------------------
+- name: "mm-triangle: Verify subscriptions are active on each node"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d postgres -t -A -F '|' -c \
+      "SELECT subname, pid, received_lsn, latest_end_lsn,
+              CASE WHEN pid IS NOT NULL THEN 'active' ELSE 'inactive' END AS status
+       FROM pg_stat_subscription
+       WHERE subname LIKE 'sub_%'
+       ORDER BY subname;"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: sub_status
+  changed_when: false
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  tags: [logical, mm-triangle, verify]
+
+- name: "mm-triangle: Count total active subscriptions"
+  ansible.builtin.set_fact:
+    total_subscriptions: "{{ sub_status.results | map(attribute='stdout_lines') | map('length') | sum }}"
+  tags: [logical, mm-triangle, verify]
+
+- name: "mm-triangle: Assert all 6 subscriptions exist"
+  ansible.builtin.assert:
+    that:
+      - total_subscriptions | int == 6
+    fail_msg: "Expected 6 active subscriptions in triangle topology, found {{ total_subscriptions }}"
+    success_msg: "All 6 bidirectional subscriptions are active"
+  tags: [logical, mm-triangle, verify]
+
+- name: "mm-triangle: Display subscription status per node"
+  ansible.builtin.debug:
+    msg: |
+      Subscription status on {{ item.item }} ({{ item.stdout_lines | length }} subscription(s)):
+      Format: subname|pid|received_lsn|latest_end_lsn|status
+      {% for line in item.stdout_lines %}
+      {{ line }}
+      {% endfor %}
+  loop: "{{ sub_status.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  tags: [logical, mm-triangle, verify]

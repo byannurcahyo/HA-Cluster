@@ -1,0 +1,11 @@
+---
+# streaming_replication defaults
+
+patroni_replication_user: "replicator"
+patroni_rest_port: 8008
+postgresql_port: 5432
+
+# Timeout for health checks (seconds)
+patroni_health_check_timeout: 60
+patroni_health_check_delay: 5
+patroni_health_check_retries: 12

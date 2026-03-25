@@ -1,0 +1,20 @@
+[Unit]
+Description=Prometheus Pushgateway
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User={{ pushgateway_user }}
+Group={{ pushgateway_group }}
+WorkingDirectory={{ pushgateway_data_dir }}
+ExecStart=/usr/local/bin/pushgateway \
+  --web.listen-address=:{{ pushgateway_port }} \
+  --persistence.file={{ pushgateway_data_dir }}/metrics
+Restart=always
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

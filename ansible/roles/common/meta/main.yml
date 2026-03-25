@@ -1,0 +1,12 @@
+---
+dependencies: []
+
+galaxy_info:
+  author: "Byan Nur Cahyo"
+  description: "Base system setup — hostname, DNS, NTP, firewall, sysctl"
+  license: "MIT"
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm

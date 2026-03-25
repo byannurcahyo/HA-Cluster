@@ -1,0 +1,16 @@
+---
+# =============================================================================
+# Core Host Variables
+# =============================================================================
+# NOTE: Replace vault-encrypted values with actual encrypted strings using:
+#   ansible-vault encrypt_string --vault-password-file .vault-password 'PASSWORD' --name 'var_name'
+
+ansible_user: root
+ansible_become_password: !vault |
+  $ANSIBLE_VAULT;1.2;AES256
+  30306463313966383334346434363835613164386532656135636537376131336162613866623265
+  3636373066613930626663653763313237646265646266340a333834373632626439623733656535
+  32386534626265616135643436326235396536336335626331633165623264346661323665613862
+  6631666136333836350a336537623535643262373532653338633834333232383262363735323032
+  6561
+ansible_ssh_private_key_file: ~/.ssh/id_ed25519

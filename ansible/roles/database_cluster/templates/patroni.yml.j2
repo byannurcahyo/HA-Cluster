@@ -1,0 +1,98 @@
+{{ ansible_managed | comment }}
+#
+# Patroni configuration — topology: {{ topology }}
+#
+# Topology behavior:
+#   ms-ring:     Single scope, node3 replicates from node2 (cascade)
+#   ms-triangle: Single scope, all replicas replicate from primary
+#   mm-ring:     Per-node scope for multi-master BDR-style logical replication
+#   mm-triangle: Per-node scope for multi-master BDR-style logical replication
+
+scope: {% if topology in ['mm-ring', 'mm-triangle'] %}{{ patroni_scope }}-{{ inventory_hostname }}{% else %}{{ patroni_scope }}{% endif %}
+
+namespace: {{ patroni_namespace | default('/service') }}
+name: {{ inventory_hostname }}
+
+restapi:
+  listen: 0.0.0.0:{{ patroni_rest_port }}
+  connect_address: {{ ansible_host }}:{{ patroni_rest_port }}
+  request_queue_size: {{ patroni_rest_request_queue_size | default(64) }}
+
+etcd3:
+  hosts: {% for node in db_node_list %}{{ node.fqdn }}:{{ etcd_client_port }}{% if not loop.last %},{% endif %}{% endfor %}
+
+
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    maximum_lag_on_failover: 1048576
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+        wal_level: {% if topology in ['mm-ring', 'mm-triangle'] %}logical{% else %}replica{% endif %}
+
+        hot_standby: "on"
+        max_connections: {{ postgresql_max_connections }}
+        max_wal_senders: 10
+        max_replication_slots: 10
+        wal_keep_size: "512MB"
+        max_worker_processes: 10
+        max_logical_replication_workers: {% if topology in ['mm-ring', 'mm-triangle'] %}10{% else %}4{% endif %}
+
+        track_commit_timestamp: {% if topology in ['mm-ring', 'mm-triangle'] %}"on"{% else %}"off"{% endif %}
+
+        wal_log_hints: "on"
+        shared_buffers: "512MB"
+        work_mem: "16MB"
+        effective_cache_size: "2GB"
+
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+
+  pg_hba:
+{% for rule in patroni_pg_hba %}
+    - {{ rule }}
+{% endfor %}
+
+  users:
+    {{ patroni_replication_user }}:
+      password: "{{ patroni_replication_password }}"
+      options:
+        - replication
+    {{ patroni_rewind_user }}:
+      password: "{{ patroni_rewind_password }}"
+      options:
+        - superuser
+
+postgresql:
+  listen: 0.0.0.0:{{ postgresql_port }}
+  connect_address: {{ ansible_host }}:{{ postgresql_port }}
+  data_dir: {{ postgresql_data_dir }}
+  bin_dir: {{ postgresql_bin_dir }}
+  pgpass: /tmp/pgpass0
+  authentication:
+    superuser:
+      username: {{ postgresql_superuser }}
+      password: "{{ postgresql_superuser_password }}"
+    replication:
+      username: {{ patroni_replication_user }}
+      password: "{{ patroni_replication_password }}"
+    rewind:
+      username: {{ patroni_rewind_user }}
+      password: "{{ patroni_rewind_password }}"
+  parameters:
+    unix_socket_directories: '/var/run/postgresql'
+  use_pg_rewind: true
+
+tags:
+{% if topology == 'ms-ring' and inventory_hostname == 'node3' %}
+  replicatefrom: node2
+{% endif %}
+  clonefrom: true
+  noloadbalance: false
+  nosync: false
+  nofailover: false

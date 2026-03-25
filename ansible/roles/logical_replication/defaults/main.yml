@@ -1,0 +1,20 @@
+---
+# logical_replication defaults
+
+logical_replication_origin: "none"    # Prevents infinite replication loops
+logical_replication_copy_data: true   # Copy existing data on subscription creation
+
+postgresql_superuser: "postgres"
+# postgresql_superuser_password: defined in vault
+postgresql_port: 5432
+patroni_rest_port: 8008
+
+# Node FQDNs
+node_fqdns:
+  node1: "node1.byannurcahyo.my.id"
+  node2: "node2.byannurcahyo.my.id"
+  node3: "node3.byannurcahyo.my.id"
+
+# Health check timing
+patroni_health_check_retries: 12
+patroni_health_check_delay: 5

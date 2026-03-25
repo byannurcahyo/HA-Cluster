@@ -1,0 +1,29 @@
+pg_replication_lag:
+  query: "SELECT CASE WHEN pg_last_wal_receive_lsn() IS NOT NULL THEN EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())) ELSE 0 END AS lag_seconds"
+  master: true
+  metrics:
+    - lag_seconds:
+        usage: "GAUGE"
+        description: "Replication lag in seconds"
+
+pg_replication_slots:
+  query: "SELECT slot_name, slot_type, active::int, pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) AS lag_bytes FROM pg_replication_slots"
+  master: true
+  metrics:
+    - slot_name:
+        usage: "LABEL"
+    - slot_type:
+        usage: "LABEL"
+    - active:
+        usage: "GAUGE"
+    - lag_bytes:
+        usage: "GAUGE"
+
+pg_stat_subscription:
+  query: "SELECT subname, pid, received_lsn, latest_end_lsn FROM pg_stat_subscription WHERE subname IS NOT NULL"
+  master: true
+  metrics:
+    - subname:
+        usage: "LABEL"
+    - pid:
+        usage: "GAUGE"

@@ -1,0 +1,87 @@
+---
+# =============================================================================
+# Playbook: deploy_db.yml — Deploy PostgreSQL HA Cluster
+# =============================================================================
+# Usage:
+#   ansible-playbook playbooks/deploy_db.yml -e "topology=ms-ring" --vault-password-file .vault-password
+#
+# This playbook deploys the full database cluster:
+#   1. Base system setup (common role)
+#   2. etcd cluster on all DB nodes
+#   3. PostgreSQL installation on all DB nodes
+#   4. Patroni cluster manager (sequential — node1 bootstraps first)
+#   5. Topology-specific replication configuration
+
+- name: Validate topology variable
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Ensure topology is valid
+      ansible.builtin.assert:
+        that:
+          - topology is defined
+          - topology in valid_topologies
+        fail_msg: >
+          Invalid topology '{{ topology | default("undefined") }}'.
+          Valid values: {{ valid_topologies | join(', ') }}
+        success_msg: "Deploying with topology: {{ topology }}"
+      tags: [always]
+
+- name: Base system setup on all DB nodes
+  hosts: db_nodes
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - common
+  tags: [common]
+
+- name: Deploy etcd cluster
+  hosts: db_nodes
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - etcd
+  tags: [etcd]
+
+- name: Install PostgreSQL
+  hosts: db_nodes
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - postgresql
+  tags: [postgresql]
+
+- name: Deploy Patroni cluster manager
+  hosts: db_nodes
+  become: true
+  serial: 1
+  order: sorted
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - patroni
+  tags: [patroni]
+
+- name: Configure streaming replication (MS topologies)
+  hosts: db_nodes
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - role: streaming_replication
+      when: topology in ['ms-ring', 'ms-triangle']
+  tags: [replication, streaming]
+
+- name: Configure logical replication (MM topologies)
+  hosts: db_nodes
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - role: logical_replication
+      when: topology in ['mm-ring', 'mm-triangle']
+  tags: [replication, logical]

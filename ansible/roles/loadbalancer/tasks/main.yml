@@ -1,0 +1,294 @@
+---
+# ============================================================================
+# Loadbalancer & Exporters Setup Tasks
+# ============================================================================
+# File ini menginstall HAProxy load balancer dan metrics exporters.
+# Urutan: HAProxy dulu, baru exporters (karena haproxy_exporter butuh HAProxy running)
+# ============================================================================
+
+# ============================================================================
+# PART 1: HAProxy Load Balancer
+# ============================================================================
+
+- name: "[haproxy] Install HAProxy"
+  ansible.builtin.apt:
+    name: haproxy
+    state: present
+    update_cache: true
+  become: true
+  tags: [loadbalancer, haproxy]
+
+- name: "[haproxy] Template HAProxy configuration"
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: /etc/haproxy/haproxy.cfg
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  notify: Restart HAProxy
+  tags: [loadbalancer, haproxy]
+
+- name: "[haproxy] Validate HAProxy configuration"
+  ansible.builtin.command:
+    cmd: haproxy -c -f /etc/haproxy/haproxy.cfg
+  become: true
+  changed_when: false
+  tags: [loadbalancer, haproxy]
+
+- name: "[haproxy] Enable and start HAProxy"
+  ansible.builtin.systemd:
+    name: haproxy
+    enabled: true
+    state: started
+  become: true
+  tags: [loadbalancer, haproxy]
+
+- name: "[haproxy] Apply pending HAProxy configuration changes"
+  ansible.builtin.meta: flush_handlers
+  tags: [loadbalancer, haproxy]
+
+- name: "[haproxy] Verify HAProxy stats page is accessible"
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ haproxy_stats_port }}/"
+    method: GET
+    status_code: 200
+  register: haproxy_stats_check
+  retries: 5
+  delay: 3
+  until: haproxy_stats_check.status == 200
+  tags: [loadbalancer, haproxy]
+
+# ============================================================================
+# PART 2: Node Exporter (System Metrics)
+# ============================================================================
+# Node exporter expose system metrics (CPU, RAM, Disk, Network).
+# Di-install di SEMUA server (db nodes, core, monitoring).
+
+- name: "[node_exporter] Create node_exporter system user"
+  ansible.builtin.user:
+    name: node_exporter
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+  tags: [loadbalancer, exporters, node_exporter]
+
+- name: "[node_exporter] Download node_exporter v{{ node_exporter_version }}"
+  ansible.builtin.get_url:
+    url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/node_exporter-{{ node_exporter_version }}.linux-amd64.tar.gz"
+    dest: "/tmp/node_exporter-{{ node_exporter_version }}.linux-amd64.tar.gz"
+    mode: "0644"
+  tags: [loadbalancer, exporters, node_exporter]
+
+- name: "[node_exporter] Extract node_exporter binary"
+  ansible.builtin.unarchive:
+    src: "/tmp/node_exporter-{{ node_exporter_version }}.linux-amd64.tar.gz"
+    dest: /tmp
+    remote_src: true
+    creates: "/tmp/node_exporter-{{ node_exporter_version }}.linux-amd64/node_exporter"
+  tags: [loadbalancer, exporters, node_exporter]
+
+- name: "[node_exporter] Install node_exporter binary to /usr/local/bin"
+  ansible.builtin.copy:
+    src: "/tmp/node_exporter-{{ node_exporter_version }}.linux-amd64/node_exporter"
+    dest: /usr/local/bin/node_exporter
+    owner: root
+    group: root
+    mode: "0755"
+    remote_src: true
+  notify: Restart node_exporter
+  tags: [loadbalancer, exporters, node_exporter]
+
+- name: "[node_exporter] Template node_exporter systemd service"
+  ansible.builtin.template:
+    src: node_exporter.service.j2
+    dest: /etc/systemd/system/node_exporter.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart node_exporter
+  tags: [loadbalancer, exporters, node_exporter]
+
+- name: "[node_exporter] Enable and start node_exporter"
+  ansible.builtin.systemd:
+    name: node_exporter
+    enabled: true
+    state: started
+    daemon_reload: true
+  tags: [loadbalancer, exporters, node_exporter]
+
+# ============================================================================
+# PART 3: PostgreSQL Exporter (Database Metrics)
+# ============================================================================
+# Postgres exporter hanya di-install di database nodes.
+# Expose metrics seperti: query count, connection count, replication lag, dll.
+
+- name: "[postgres_exporter] Create postgres_exporter system user"
+  ansible.builtin.user:
+    name: postgres_exporter
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+  when: inventory_hostname in groups['db_nodes']
+  tags: [loadbalancer, exporters, postgres_exporter]
+
+- name: "[postgres_exporter] Download postgres_exporter v{{ postgres_exporter_version }}"
+  ansible.builtin.get_url:
+    url: "https://github.com/prometheus-community/postgres_exporter/releases/download/v{{ postgres_exporter_version }}/postgres_exporter-{{ postgres_exporter_version }}.linux-amd64.tar.gz"
+    dest: "/tmp/postgres_exporter-{{ postgres_exporter_version }}.linux-amd64.tar.gz"
+    mode: "0644"
+  when: inventory_hostname in groups['db_nodes']
+  tags: [loadbalancer, exporters, postgres_exporter]
+
+- name: "[postgres_exporter] Extract postgres_exporter binary"
+  ansible.builtin.unarchive:
+    src: "/tmp/postgres_exporter-{{ postgres_exporter_version }}.linux-amd64.tar.gz"
+    dest: /tmp
+    remote_src: true
+    creates: "/tmp/postgres_exporter-{{ postgres_exporter_version }}.linux-amd64/postgres_exporter"
+  when: inventory_hostname in groups['db_nodes']
+  tags: [loadbalancer, exporters, postgres_exporter]
+
+- name: "[postgres_exporter] Install postgres_exporter binary to /usr/local/bin"
+  ansible.builtin.copy:
+    src: "/tmp/postgres_exporter-{{ postgres_exporter_version }}.linux-amd64/postgres_exporter"
+    dest: /usr/local/bin/postgres_exporter
+    owner: root
+    group: root
+    mode: "0755"
+    remote_src: true
+  notify: Restart postgres_exporter
+  when: inventory_hostname in groups['db_nodes']
+  tags: [loadbalancer, exporters, postgres_exporter]
+
+- name: "[postgres_exporter] Create postgres_exporter configuration directory"
+  ansible.builtin.file:
+    path: /etc/postgres_exporter
+    state: directory
+    owner: postgres_exporter
+    group: postgres_exporter
+    mode: "0750"
+  when: inventory_hostname in groups['db_nodes']
+  tags: [loadbalancer, exporters, postgres_exporter]
+
+- name: "[postgres_exporter] Template postgres_exporter environment file"
+  ansible.builtin.template:
+    src: postgres_exporter.env.j2
+    dest: /etc/postgres_exporter/postgres_exporter.env
+    owner: postgres_exporter
+    group: postgres_exporter
+    mode: "0600"
+  notify: Restart postgres_exporter
+  when: inventory_hostname in groups['db_nodes']
+  tags: [loadbalancer, exporters, postgres_exporter]
+
+- name: "[postgres_exporter] Template custom queries.yaml for postgres_exporter"
+  ansible.builtin.template:
+    src: queries.yaml.j2
+    dest: /etc/postgres_exporter/queries.yaml
+    owner: postgres_exporter
+    group: postgres_exporter
+    mode: "0640"
+  notify: Restart postgres_exporter
+  when: inventory_hostname in groups['db_nodes']
+  tags: [loadbalancer, exporters, postgres_exporter]
+
+- name: "[postgres_exporter] Template postgres_exporter systemd service"
+  ansible.builtin.template:
+    src: postgres_exporter.service.j2
+    dest: /etc/systemd/system/postgres_exporter.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart postgres_exporter
+  when: inventory_hostname in groups['db_nodes']
+  tags: [loadbalancer, exporters, postgres_exporter]
+
+- name: "[postgres_exporter] Enable and start postgres_exporter"
+  ansible.builtin.systemd:
+    name: postgres_exporter
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: inventory_hostname in groups['db_nodes']
+  tags: [loadbalancer, exporters, postgres_exporter]
+
+# ============================================================================
+# PART 4: HAProxy Exporter (HAProxy Metrics)
+# ============================================================================
+# HAProxy exporter hanya di-install di core node (yang running HAProxy).
+# Expose metrics seperti: frontend/backend status, request rate, error rate, dll.
+
+- name: "[haproxy_exporter] Download haproxy_exporter v{{ haproxy_exporter_version }}"
+  ansible.builtin.get_url:
+    url: "https://github.com/prometheus/haproxy_exporter/releases/download/v{{ haproxy_exporter_version }}/haproxy_exporter-{{ haproxy_exporter_version }}.linux-amd64.tar.gz"
+    dest: "/tmp/haproxy_exporter-{{ haproxy_exporter_version }}.linux-amd64.tar.gz"
+    mode: "0644"
+  when: inventory_hostname in groups['core_node']
+  tags: [loadbalancer, exporters, haproxy_exporter]
+
+- name: "[haproxy_exporter] Extract haproxy_exporter binary"
+  ansible.builtin.unarchive:
+    src: "/tmp/haproxy_exporter-{{ haproxy_exporter_version }}.linux-amd64.tar.gz"
+    dest: /tmp
+    remote_src: true
+    creates: "/tmp/haproxy_exporter-{{ haproxy_exporter_version }}.linux-amd64/haproxy_exporter"
+  when: inventory_hostname in groups['core_node']
+  tags: [loadbalancer, exporters, haproxy_exporter]
+
+- name: "[haproxy_exporter] Install haproxy_exporter binary to /usr/local/bin"
+  ansible.builtin.copy:
+    src: "/tmp/haproxy_exporter-{{ haproxy_exporter_version }}.linux-amd64/haproxy_exporter"
+    dest: /usr/local/bin/haproxy_exporter
+    owner: root
+    group: root
+    mode: "0755"
+    remote_src: true
+  notify: Restart haproxy_exporter
+  when: inventory_hostname in groups['core_node']
+  tags: [loadbalancer, exporters, haproxy_exporter]
+
+- name: "[haproxy_exporter] Template haproxy_exporter systemd service"
+  ansible.builtin.template:
+    src: haproxy_exporter.service.j2
+    dest: /etc/systemd/system/haproxy_exporter.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart haproxy_exporter
+  when: inventory_hostname in groups['core_node']
+  tags: [loadbalancer, exporters, haproxy_exporter]
+
+- name: "[haproxy_exporter] Enable and start haproxy_exporter"
+  ansible.builtin.systemd:
+    name: haproxy_exporter
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: inventory_hostname in groups['core_node']
+  tags: [loadbalancer, exporters, haproxy_exporter]
+
+# ============================================================================
+# PART 5: Push Metrics Script (untuk Core Server)
+# ============================================================================
+# Core server ada di belakang firewall, tidak bisa di-scrape langsung.
+# Solusi: Install script yang push metrics ke Pushgateway setiap menit via cron.
+
+- name: "[push_metrics] Template push metrics script"
+  ansible.builtin.template:
+    src: push_metrics.sh.j2
+    dest: /usr/local/bin/push_metrics.sh
+    owner: root
+    group: root
+    mode: "0755"
+  when: inventory_hostname in groups['core_node']
+  tags: [loadbalancer, exporters, push_metrics]
+
+- name: "[push_metrics] Create cron job for pushing metrics"
+  ansible.builtin.cron:
+    name: "Push metrics to Pushgateway"
+    minute: "*"
+    job: "/usr/local/bin/push_metrics.sh > /dev/null 2>&1"
+    user: root
+  when: inventory_hostname in groups['core_node']
+  tags: [loadbalancer, exporters, push_metrics]

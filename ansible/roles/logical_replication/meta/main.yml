@@ -1,0 +1,24 @@
+---
+galaxy_info:
+  role_name: logical_replication
+  author: accioxt
+  description: Configure PostgreSQL logical replication for multi-master topologies (mm-ring and mm-triangle)
+  license: MIT
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+  galaxy_tags:
+    - postgresql
+    - patroni
+    - replication
+    - logical
+    - multimaster
+    - ha
+
+dependencies: []

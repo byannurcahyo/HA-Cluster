@@ -1,0 +1,172 @@
+---
+# logical_replication/tasks/mm_ring.yml
+#
+# Configures circular logical replication: node1 → node2 → node3 → node1
+# Each node is an independent Patroni primary (separate scopes).
+
+# ---------------------------------------------------------------------------
+# 1. Wait for all nodes to be running as primary
+# ---------------------------------------------------------------------------
+- name: "mm-ring: Wait for all nodes to report as primary"
+  ansible.builtin.uri:
+    url: "http://{{ hostvars[item]['ansible_host'] }}:{{ patroni_rest_port }}/primary"
+    method: GET
+    status_code: 200
+    return_content: true
+  register: primary_check
+  until: primary_check.status == 200
+  retries: "{{ patroni_health_check_retries }}"
+  delay: "{{ patroni_health_check_delay }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  tags: [logical, mm-ring]
+
+# ---------------------------------------------------------------------------
+# 2. Create publications on ALL nodes
+# ---------------------------------------------------------------------------
+- name: "mm-ring: Render publication SQL for each node"
+  ansible.builtin.template:
+    src: create_publication.sql.j2
+    dest: "/tmp/create_publication_{{ item }}.sql"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  become: true
+  vars:
+    node_name: "{{ item }}"
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  tags: [logical, mm-ring]
+
+- name: "mm-ring: Execute publication SQL on each node"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d postgres -f /tmp/create_publication_{{ item }}.sql
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: pub_result
+  changed_when: "'CREATE PUBLICATION' in pub_result.stdout or 'DO' in pub_result.stdout"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  tags: [logical, mm-ring]
+
+- name: "mm-ring: Clean up publication SQL files"
+  ansible.builtin.file:
+    path: "/tmp/create_publication_{{ item }}.sql"
+    state: absent
+  become: true
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  tags: [logical, mm-ring]
+
+# ---------------------------------------------------------------------------
+# 3. Create ring subscriptions: node1→node2→node3→node1
+#    Ring definition: each node subscribes FROM the previous node
+#    node2 subscribes from node1
+#    node3 subscribes from node2
+#    node1 subscribes from node3
+# ---------------------------------------------------------------------------
+- name: "mm-ring: Define ring subscription pairs"
+  ansible.builtin.set_fact:
+    ring_subscriptions:
+      - subscriber: "{{ groups['db_nodes'][1] }}"
+        publisher: "{{ groups['db_nodes'][0] }}"
+        sub_name: "sub_{{ groups['db_nodes'][1] }}_from_{{ groups['db_nodes'][0] }}"
+        pub_name: "pub_{{ groups['db_nodes'][0] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][0]] }}"
+      - subscriber: "{{ groups['db_nodes'][2] }}"
+        publisher: "{{ groups['db_nodes'][1] }}"
+        sub_name: "sub_{{ groups['db_nodes'][2] }}_from_{{ groups['db_nodes'][1] }}"
+        pub_name: "pub_{{ groups['db_nodes'][1] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][1]] }}"
+      - subscriber: "{{ groups['db_nodes'][0] }}"
+        publisher: "{{ groups['db_nodes'][2] }}"
+        sub_name: "sub_{{ groups['db_nodes'][0] }}_from_{{ groups['db_nodes'][2] }}"
+        pub_name: "pub_{{ groups['db_nodes'][2] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][2]] }}"
+  tags: [logical, mm-ring]
+
+- name: "mm-ring: Render subscription SQL for each pair"
+  ansible.builtin.template:
+    src: create_subscription_ring.sql.j2
+    dest: "/tmp/create_subscription_{{ item.sub_name }}.sql"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  become: true
+  vars:
+    sub_name: "{{ item.sub_name }}"
+    pub_name: "{{ item.pub_name }}"
+    publisher_fqdn: "{{ item.publisher_fqdn }}"
+    copy_data: "{{ logical_replication_copy_data }}"
+    origin: "{{ logical_replication_origin }}"
+  delegate_to: "{{ item.subscriber }}"
+  loop: "{{ ring_subscriptions }}"
+  loop_control:
+    label: "{{ item.sub_name }}"
+  tags: [logical, mm-ring]
+
+- name: "mm-ring: Execute subscription SQL on each subscriber"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d postgres -f /tmp/create_subscription_{{ item.sub_name }}.sql
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item.subscriber }}"
+  register: sub_result
+  changed_when: "'CREATE SUBSCRIPTION' in sub_result.stdout or 'already exists' not in sub_result.stdout"
+  loop: "{{ ring_subscriptions }}"
+  loop_control:
+    label: "{{ item.sub_name }}"
+  tags: [logical, mm-ring]
+
+- name: "mm-ring: Clean up subscription SQL files"
+  ansible.builtin.file:
+    path: "/tmp/create_subscription_{{ item.sub_name }}.sql"
+    state: absent
+  become: true
+  delegate_to: "{{ item.subscriber }}"
+  loop: "{{ ring_subscriptions }}"
+  loop_control:
+    label: "{{ item.sub_name }}"
+  tags: [logical, mm-ring]
+
+# ---------------------------------------------------------------------------
+# 4. Verify all subscriptions are active
+# ---------------------------------------------------------------------------
+- name: "mm-ring: Verify subscriptions are active on each node"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d postgres -t -A -F '|' -c \
+      "SELECT subname, pid, received_lsn, latest_end_lsn,
+              CASE WHEN pid IS NOT NULL THEN 'active' ELSE 'inactive' END AS status
+       FROM pg_stat_subscription
+       WHERE subname LIKE 'sub_%'
+       ORDER BY subname;"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: sub_status
+  changed_when: false
+  failed_when: sub_status.stdout | length == 0
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  tags: [logical, mm-ring, verify]
+
+- name: "mm-ring: Display subscription status per node"
+  ansible.builtin.debug:
+    msg: |
+      Subscription status on {{ item.item }}:
+      Format: subname|pid|received_lsn|latest_end_lsn|status
+      {% for line in item.stdout_lines %}
+      {{ line }}
+      {% endfor %}
+  loop: "{{ sub_status.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  tags: [logical, mm-ring, verify]

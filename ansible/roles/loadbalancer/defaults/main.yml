@@ -1,0 +1,73 @@
+---
+# ============================================================================
+# Default Variables untuk Loadbalancer Role
+# ============================================================================
+# Role ini menggabungkan:
+#   1. HAProxy - Load balancer untuk PostgreSQL cluster
+#   2. Exporters - Metrics exporters (node_exporter, postgres_exporter, haproxy_exporter)
+#
+# Catatan Pembelajaran:
+# HAProxy dan exporters selalu deploy bersamaan karena:
+# - HAProxy butuh monitoring (haproxy_exporter)
+# - Server butuh system metrics (node_exporter)
+# - PostgreSQL butuh database metrics (postgres_exporter)
+# Jadi lebih masuk akal digabung dalam satu role "loadbalancer"
+# ============================================================================
+
+# --- HAProxy Configuration ---
+# HAProxy digunakan untuk load balancing koneksi ke PostgreSQL cluster.
+# Ada 2 backend:
+# - Write backend (port 5000): Route ke primary/leader node saja
+# - Read backend (port 5001): Route ke semua node (primary + replicas)
+
+# Listening ports
+haproxy_write_port: 5000  # Write queries (INSERT/UPDATE/DELETE) ke primary
+haproxy_read_port: 5001   # Read queries (SELECT) ke semua node
+haproxy_stats_port: 7000  # HAProxy stats page (untuk debugging)
+
+# Connection limits
+haproxy_maxconn: 4096         # Max concurrent connections total
+haproxy_server_maxconn: 500   # Max concurrent connections per backend server
+
+# Timeouts (dalam milliseconds)
+# Catatan: Saya sempat set timeout terlalu kecil (1000ms) dan banyak query timeout
+# Setelah dinaikkan jadi 60000ms (1 menit), masalah solved
+haproxy_connect_timeout: 5000   # Timeout saat establishing connection
+haproxy_client_timeout: 60000   # Timeout untuk client inactivity
+haproxy_server_timeout: 60000   # Timeout untuk server inactivity
+haproxy_queue_timeout: 5000     # Timeout saat query antri di queue
+
+# Health check tuning
+haproxy_check_interval: 3000  # Health check setiap 3 detik
+haproxy_check_fall: 3         # Mark server DOWN setelah 3 failed checks
+haproxy_check_rise: 2         # Mark server UP setelah 2 successful checks
+
+# PostgreSQL / Patroni ports
+postgresql_port: 5432      # PostgreSQL listen port
+patroni_rest_port: 8008    # Patroni REST API untuk health check
+
+# --- Exporters Configuration ---
+# Exporters adalah agent yang expose metrics untuk Prometheus.
+# Setiap exporter running sebagai systemd service.
+
+# Exporter versions
+node_exporter_version: "1.8.2"          # System metrics (CPU, RAM, Disk, Network)
+postgres_exporter_version: "0.16.0"     # PostgreSQL metrics
+haproxy_exporter_version: "0.15.0"      # HAProxy metrics
+
+# Exporter ports (harus unique per server)
+node_exporter_port: 9100
+postgres_exporter_port: 9187
+haproxy_exporter_port: 9101
+
+# PostgreSQL connection untuk postgres_exporter
+# postgresql_port sudah didefinisikan di group_vars/all.yml
+# postgresql_superuser sudah didefinisikan di group_vars/all.yml
+
+# HAProxy stats untuk haproxy_exporter
+# haproxy_stats_port sudah didefinisikan di group_vars/all.yml
+
+# Pushgateway untuk metrics push dari core server
+# Core server ada di belakang firewall, jadi tidak bisa di-scrape.
+# Solusinya: core push metrics ke pushgateway setiap menit via cron.
+pushgateway_url: "http://monitoring.{{ domain }}:9091"

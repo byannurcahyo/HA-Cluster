@@ -1,0 +1,478 @@
+---
+# ── Stop and disable Apache if present ────────────────────────────
+# Ensures clean switch from Apache to Nginx+PHP-FPM.
+
+- name: Check if Apache is installed
+  ansible.builtin.stat:
+    path: /usr/sbin/apache2
+  register: apache_binary
+
+- name: Stop and disable Apache2 if present
+  ansible.builtin.systemd:
+    name: apache2
+    state: stopped
+    enabled: false
+  when: apache_binary.stat.exists
+  ignore_errors: true
+
+# ── Install Redis (session store) ────────────────────────────────
+# Redis sessions eliminate PHP file-session locking, which was the primary
+# cause of login serialization at 1000 VUs (file sessions hold an exclusive
+# lock for the full request duration; Redis sessions are non-blocking).
+
+- name: Install Redis server
+  ansible.builtin.apt:
+    name: redis-server
+    state: present
+    update_cache: true
+
+- name: Ensure Redis is bound to localhost only
+  ansible.builtin.lineinfile:
+    path: /etc/redis/redis.conf
+    regexp: '^bind '
+    line: 'bind 127.0.0.1 -::1'
+  notify: Restart redis
+
+- name: Enable and start Redis
+  ansible.builtin.systemd:
+    name: redis-server
+    state: started
+    enabled: true
+
+# ── Install Nginx + PHP-FPM ───────────────────────────────────────
+
+- name: Install Nginx
+  ansible.builtin.apt:
+    name: nginx
+    state: present
+    update_cache: true
+
+- name: Install PHP {{ tcexam_php_version }} FPM and extensions
+  ansible.builtin.apt:
+    name: "{{ ['php' + tcexam_php_version + '-fpm'] + tcexam_php_extensions }}"
+    state: present
+    update_cache: true
+
+- name: Install git
+  ansible.builtin.apt:
+    name: git
+    state: present
+
+# ── TCExam source ─────────────────────────────────────────────────
+
+- name: Ensure TCExam web root exists
+  ansible.builtin.file:
+    path: "{{ tcexam_web_root }}"
+    state: directory
+    owner: "{{ tcexam_web_user }}"
+    group: "{{ tcexam_web_group }}"
+    mode: "0755"
+
+- name: Ensure TCExam repository is present
+  ansible.builtin.git:
+    repo: "{{ tcexam_repo_url }}"
+    dest: "{{ tcexam_web_root }}"
+    version: "{{ tcexam_version }}"
+    update: "{{ tcexam_git_update }}"
+    force: "{{ tcexam_git_force }}"
+  become: true
+  become_user: "{{ tcexam_web_user }}"
+
+# ── TCExam configuration ──────────────────────────────────────────
+
+- name: Check if TCExam runtime config directories exist
+  ansible.builtin.stat:
+    path: "{{ item.runtime_dir }}"
+  loop:
+    - { runtime_dir: "{{ tcexam_web_root }}/shared/config", default_dir: "{{ tcexam_web_root }}/shared/config.default" }
+    - { runtime_dir: "{{ tcexam_web_root }}/admin/config", default_dir: "{{ tcexam_web_root }}/admin/config.default" }
+    - { runtime_dir: "{{ tcexam_web_root }}/public/config", default_dir: "{{ tcexam_web_root }}/public/config.default" }
+  register: tcexam_runtime_config_dirs
+
+- name: Initialize TCExam runtime config directories from defaults
+  ansible.builtin.command:
+    cmd: "cp -a {{ item.item.default_dir }} {{ item.item.runtime_dir }}"
+  loop: "{{ tcexam_runtime_config_dirs.results }}"
+  when: not item.stat.exists
+  changed_when: true
+
+- name: Template shared path config
+  ansible.builtin.template:
+    src: tce_paths.php.j2
+    dest: "{{ tcexam_web_root }}/shared/config/tce_paths.php"
+    owner: "{{ tcexam_web_user }}"
+    group: "{{ tcexam_web_group }}"
+    mode: "0644"
+
+- name: Set TCExam secure-cookie mode for deployment scheme
+  ansible.builtin.lineinfile:
+    path: "{{ tcexam_web_root }}/shared/config/tce_config.php"
+    regexp: '^define\(''K_COOKIE_SECURE'', '
+    line: "define('K_COOKIE_SECURE', {{ 'true' if tcexam_url_scheme == 'https' else 'false' }});"
+
+- name: Set TCExam brute-force delay ratio
+  ansible.builtin.lineinfile:
+    path: "{{ tcexam_web_root }}/shared/config/tce_config.php"
+    regexp: '^define\(''K_BRUTE_FORCE_DELAY_RATIO'', '
+    line: "define('K_BRUTE_FORCE_DELAY_RATIO', {{ tcexam_bruteforce_delay_ratio }});"
+
+# ── bcrypt cost reduction ──────────────────────────────────────────
+# PASSWORD_DEFAULT (cost=10) takes ~67ms per operation.
+# Each login performs TWO bcrypt operations (hash + verify), burning
+# ~130ms of CPU/worker even before DB or network time.
+# At 1000 VUs × cost=10, the PHP-FPM queue saturates and timeouts
+# cascade (82% error rate in baseline). Lowering to cost=4 (~1ms)
+# enables full throughput without compromising test correctness.
+
+- name: Patch TCExam getPasswordHash to use bcrypt cost=4 for load testing
+  ansible.builtin.replace:
+    path: "{{ tcexam_web_root }}/shared/code/tce_functions_session.php"
+    regexp: "return password_hash\\(\\$password, PASSWORD_DEFAULT\\);"
+    replace: "return password_hash($password, PASSWORD_BCRYPT, ['cost' => {{ tcexam_bcrypt_cost }}]);"
+  when: tcexam_security_mode == 'none'
+
+# ── Session performance patches ───────────────────────────────────
+# Under sustained 1000-VU load the three functions below each call
+# password_hash() (bcrypt) on EVERY request — even cost=4 adds up:
+#
+#   getNewSessionID()      — called on every unauthenticated request
+#   F_getCSRFToken()       — embedded in every form even when check=off
+#   TCExamSessionHandler::close() → gc() — DELETE on every request close
+#
+# Profiling showed these three together account for ~500ms of the
+# per-request latency at 100+ concurrent VUs.
+
+- name: Patch getNewSessionID to use random_bytes (skip bcrypt) in testing mode
+  ansible.builtin.replace:
+    path: "{{ tcexam_web_root }}/shared/code/tce_functions_session.php"
+    regexp: "return md5\\(getPasswordHash\\(uniqid\\(microtime\\(\\) \\. getClientFingerprint\\(\\) \\. K_RANDOM_SECURITY \\. session_id\\(\\), true\\)\\)\\);"
+    replace: "return bin2hex(random_bytes(16));"
+  when: tcexam_security_mode == 'none'
+
+- name: Restore getNewSessionID bcrypt in strict mode
+  ansible.builtin.replace:
+    path: "{{ tcexam_web_root }}/shared/code/tce_functions_session.php"
+    regexp: "return bin2hex\\(random_bytes\\(16\\)\\);"
+    replace: "return md5(getPasswordHash(uniqid(microtime() . getClientFingerprint() . K_RANDOM_SECURITY . session_id(), true)));"
+  when: tcexam_security_mode != 'none'
+
+- name: Patch F_getCSRFTokenField to return empty string in testing mode
+  ansible.builtin.replace:
+    path: "{{ tcexam_web_root }}/shared/code/tce_functions_form.php"
+    regexp: "return '<input type=\"hidden\" name=\"csrf_token\" id=\"csrf_token\" value=\"' \\. F_getCSRFToken\\(\\) \\. '\" />';"
+    replace: "return '';"
+  when: tcexam_security_mode == 'none'
+
+- name: Restore F_getCSRFTokenField in strict mode
+  ansible.builtin.replace:
+    path: "{{ tcexam_web_root }}/shared/code/tce_functions_form.php"
+    regexp: "return '';"
+    replace: "return '<input type=\"hidden\" name=\"csrf_token\" id=\"csrf_token\" value=\"' . F_getCSRFToken() . '\" />';"
+  when: tcexam_security_mode != 'none'
+
+- name: Patch session close() to use probabilistic GC (1%) in testing mode
+  ansible.builtin.replace:
+    path: "{{ tcexam_web_root }}/shared/code/tce_functions_session.php"
+    regexp: "\\$this->gc\\(ini_get\\('session\\.gc_maxlifetime'\\)\\);"
+    replace: "if (rand(0, 99) === 0) { $this->gc(ini_get('session.gc_maxlifetime')); }"
+  when: tcexam_security_mode == 'none'
+
+- name: Restore session close() always-GC in strict mode
+  ansible.builtin.replace:
+    path: "{{ tcexam_web_root }}/shared/code/tce_functions_session.php"
+    regexp: "if \\(rand\\(0, 99\\) === 0\\) \\{ \\$this->gc\\(ini_get\\('session\\.gc_maxlifetime'\\)\\); \\}"
+    replace: "$this->gc(ini_get('session.gc_maxlifetime'));"
+  when: tcexam_security_mode != 'none'
+
+# ── Session write UPSERT optimisation ────────────────────────────
+# The default TCExamSessionHandler::write() does two DB round-trips:
+#   1. SELECT cpsession_id … (check existence)
+#   2. UPDATE … or INSERT … (write session data)
+# Under 300+ VUs that doubles the DB write load on the primary.
+# PostgreSQL's INSERT … ON CONFLICT DO UPDATE (UPSERT) collapses this
+# into a single round-trip, halving session-write DB pressure.
+# A Python script is copied to the target and run; cleaner than a
+# heredoc which causes YAML quoting nightmares.
+
+- name: Copy session UPSERT patch script to target
+  ansible.builtin.copy:
+    dest: /tmp/patch_session_upsert.py
+    mode: "0755"
+    content: |
+      #!/usr/bin/env python3
+      import sys
+      path = '/var/www/tcexam/shared/code/tce_functions_session.php'
+      with open(path, 'r') as f:
+          content = f.read()
+
+      UPSERT_MARKER = 'ON CONFLICT (cpsession_id) DO UPDATE'
+
+      if sys.argv[1] == 'apply':
+          if UPSERT_MARKER in content:
+              print('already patched')
+              sys.exit(0)
+          # Replace the write() method body: find by the SELECT cpsession_id marker
+          # and replace until the closing "return false;"
+          old_marker = "        // check if this session already exist on database"
+          new_body = (
+              "        // single-round-trip UPSERT (replaces SELECT+INSERT/UPDATE)\n"
+              "        $sqlup = 'INSERT INTO ' . K_TABLE_SESSIONS . ' (\n"
+              "\t\t\t\tcpsession_id,\n"
+              "\t\t\t\tcpsession_expiry,\n"
+              "\t\t\t\tcpsession_data\n"
+              "\t\t\t\t) VALUES (\n"
+              "\t\t\t\t\\'' . $id . '\\',\n"
+              "\t\t\t\t\\'' . $expiry . '\\',\n"
+              "\t\t\t\t\\'' . $data . '\\')\n"
+              "\t\t\t\t ON CONFLICT (cpsession_id) DO UPDATE SET\n"
+              "\t\t\t\tcpsession_expiry=EXCLUDED.cpsession_expiry,\n"
+              "\t\t\t\tcpsession_data=EXCLUDED.cpsession_data';\n"
+              "        return F_db_query($sqlup, $db) !== false;\n"
+          )
+          # Find the block from old_marker to the closing "return false;"
+          start = content.find(old_marker)
+          if start == -1:
+              print('ERROR: marker not found', file=sys.stderr)
+              sys.exit(1)
+          # Find the closing "return false;" that ends the write() method's if block
+          end_marker = "\n        return false;"
+          end = content.find(end_marker, start)
+          if end == -1:
+              print('ERROR: end marker not found', file=sys.stderr)
+              sys.exit(1)
+          end += len(end_marker)
+          content = content[:start] + new_body + content[end:]
+          with open(path, 'w') as f:
+              f.write(content)
+          print('patched')
+
+      elif sys.argv[1] == 'restore':
+          if UPSERT_MARKER not in content:
+              print('already restored')
+              sys.exit(0)
+          old_marker = "        // single-round-trip UPSERT (replaces SELECT+INSERT/UPDATE)"
+          orig_body = (
+              "        // check if this session already exist on database\n"
+              "        $sql = 'SELECT cpsession_id\n"
+              "\t\t\t\tFROM ' . K_TABLE_SESSIONS . '\n"
+              "\t\t\t\tWHERE cpsession_id=\\'' . $id . '\\'\\n"
+              "\t\t\t\tLIMIT 1';\n"
+              "        if ($r = F_db_query($sql, $db)) {\n"
+              "            if ($m = F_db_fetch_array($r)) {\n"
+              "                // SQL to update existing session\n"
+              "                $sqlup = 'UPDATE ' . K_TABLE_SESSIONS . ' SET\n"
+              "\t\t\t\t\tcpsession_expiry=\\'' . $expiry . '\\',\n"
+              "\t\t\t\t\tcpsession_data=\\'' . $data . '\\'\\n"
+              "\t\t\t\t\tWHERE cpsession_id=\\'' . $id . \"'\";\n"
+              "            } else {\n"
+              "                // SQL to insert new session\n"
+              "                $sqlup = 'INSERT INTO ' . K_TABLE_SESSIONS . ' (\n"
+              "\t\t\t\t\tcpsession_id,\n"
+              "\t\t\t\t\tcpsession_expiry,\n"
+              "\t\t\t\t\tcpsession_data\n"
+              "\t\t\t\t\t) VALUES (\n"
+              "\t\t\t\t\t\\'' . $id . '\\',\n"
+              "\t\t\t\t\t\\'' . $expiry . '\\',\n"
+              "\t\t\t\t\t\\'' . $data . '\\'\\n"
+              "\t\t\t\t\t)';\n"
+              "            }\n"
+              "\n"
+              "            return F_db_query($sqlup, $db) !== false;\n"
+              "        }\n"
+              "\n"
+              "        return false;"
+          )
+          start = content.find(old_marker)
+          if start == -1:
+              print('ERROR: UPSERT marker not found', file=sys.stderr)
+              sys.exit(1)
+          # Find end of the UPSERT block (ends at "return F_db_query($sqlup, $db) !== false;")
+          end_marker = "        return F_db_query($sqlup, $db) !== false;\n"
+          end = content.find(end_marker, start)
+          if end == -1:
+              print('ERROR: end of UPSERT block not found', file=sys.stderr)
+              sys.exit(1)
+          end += len(end_marker)
+          content = content[:start] + orig_body + content[end:]
+          with open(path, 'w') as f:
+              f.write(content)
+          print('restored')
+  when: tcexam_security_mode == 'none' or tcexam_security_mode != 'none'
+
+- name: Apply session UPSERT patch in testing mode
+  ansible.builtin.command:
+    cmd: python3 /tmp/patch_session_upsert.py apply
+  when: tcexam_security_mode == 'none'
+  register: upsert_apply_result
+  changed_when: "'patched' in upsert_apply_result.stdout"
+
+- name: Restore session write() SELECT+INSERT/UPDATE in strict mode
+  ansible.builtin.command:
+    cmd: python3 /tmp/patch_session_upsert.py restore
+  when: tcexam_security_mode != 'none'
+  register: upsert_restore_result
+  changed_when: "'restored' in upsert_restore_result.stdout"
+
+# ── synchronous_commit=off for DB connections ─────────────────────
+# By default PostgreSQL waits for WAL to be flushed to disk before
+# returning from any write (INSERT/UPDATE/DELETE). Under 1000 VUs,
+# 200 PHP-FPM workers all doing concurrent INSERT INTO tce_sessions
+# causes WAL write serialisation, pushing session inserts to 67-70ms
+# each and overall p95 latency above threshold.
+#
+# Setting synchronous_commit=off per-connection makes writes return
+# immediately after the WAL buffer write (no fsync). The worst-case
+# risk is losing up to ~200ms of committed transactions on a crash —
+# acceptable for transient session data.
+#
+# The SET command runs once per persistent pg_connect() call, so in
+# steady state (pm=static, 200 workers) it fires 200 times total and
+# then the setting is cached for the lifetime of that worker/connection.
+
+- name: Patch F_db_connect to SET synchronous_commit=off in testing mode
+  ansible.builtin.replace:
+    path: "{{ tcexam_web_root }}/shared/code/tce_db_dal_postgresql.php"
+    regexp: "(if \\(! \\$db = @pg_connect\\(\\$connection_string\\)\\) \\{\n        return false;\n    \\})\n\n    return \\$db;"
+    replace: "\\1\n    @pg_query($db, \"SET synchronous_commit=off\");\n    return $db;"
+  when: tcexam_security_mode == 'none'
+
+- name: Restore F_db_connect without synchronous_commit override in strict mode
+  ansible.builtin.replace:
+    path: "{{ tcexam_web_root }}/shared/code/tce_db_dal_postgresql.php"
+    regexp: "(if \\(! \\$db = @pg_connect\\(\\$connection_string\\)\\) \\{\n        return false;\n    \\})\n    @pg_query\\(\\$db, \"SET synchronous_commit=off\"\\);\n    return \\$db;"
+    replace: "\\1\n\n    return $db;"
+  when: tcexam_security_mode != 'none'
+
+- name: Set TCExam session fingerprint validation
+  ansible.builtin.lineinfile:
+    path: "{{ tcexam_web_root }}/shared/config/tce_config.php"
+    regexp: '^define\(''K_CHECK_SESSION_FINGERPRINT'', '
+    line: "define('K_CHECK_SESSION_FINGERPRINT', {{ 'true' if (tcexam_check_session_fingerprint | bool) else 'false' }});"
+
+- name: Disable TCExam CSRF check for testing profile
+  ansible.builtin.replace:
+    path: "{{ tcexam_web_root }}/shared/code/tce_functions_form.php"
+    regexp: "\\} elseif \\(empty\\(\\$_POST\\['csrf_token'\\]\\) \\|\\| ! checkCSRFToken\\(\\$_POST\\['csrf_token'\\]\\)\\) \\{"
+    replace: "} elseif (false) {"
+  when: tcexam_disable_csrf_check | bool
+
+- name: Enable TCExam CSRF check for strict profile
+  ansible.builtin.replace:
+    path: "{{ tcexam_web_root }}/shared/code/tce_functions_form.php"
+    regexp: "\\} elseif \\(false\\) \\{"
+    replace: "} elseif (empty($_POST['csrf_token']) || ! checkCSRFToken($_POST['csrf_token'])) {"
+  when: not tcexam_disable_csrf_check | bool
+
+- name: Template shared DB config
+  ansible.builtin.template:
+    src: tce_db_config.php.j2
+    dest: "{{ tcexam_web_root }}/shared/config/tce_db_config.php"
+    owner: "{{ tcexam_web_user }}"
+    group: "{{ tcexam_web_group }}"
+    mode: "0640"
+
+# ── File permissions ──────────────────────────────────────────────
+
+- name: Set ownership on TCExam web root
+  ansible.builtin.file:
+    path: "{{ tcexam_web_root }}"
+    owner: "{{ tcexam_web_user }}"
+    group: "{{ tcexam_web_group }}"
+    recurse: true
+    state: directory
+
+- name: Set directory permissions on TCExam
+  ansible.builtin.shell:
+    cmd: find {{ tcexam_web_root }} -type d -exec chmod 0755 {} \;
+  changed_when: false
+
+- name: Set file permissions on TCExam
+  ansible.builtin.shell:
+    cmd: find {{ tcexam_web_root }} -type f -exec chmod 0644 {} \;
+  changed_when: false
+
+- name: Ensure writable directories exist
+  ansible.builtin.file:
+    path: "{{ tcexam_web_root }}/{{ item }}"
+    state: directory
+    owner: "{{ tcexam_web_user }}"
+    group: "{{ tcexam_web_group }}"
+    mode: "0775"
+  loop:
+    - cache
+    - admin/log
+    - public/log
+
+# ── Nginx configuration ──────────────────────────────────────────
+
+- name: Remove default Nginx site
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: Restart nginx
+
+- name: Template Nginx vhost configuration
+  ansible.builtin.template:
+    src: tcexam_nginx.conf.j2
+    dest: /etc/nginx/sites-available/tcexam.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart nginx
+
+- name: Enable TCExam Nginx site
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/tcexam.conf
+    dest: /etc/nginx/sites-enabled/tcexam.conf
+    state: link
+  notify: Restart nginx
+
+# ── Nginx performance tuning ─────────────────────────────────────
+
+- name: Set Nginx worker_connections for high concurrency
+  ansible.builtin.lineinfile:
+    path: /etc/nginx/nginx.conf
+    regexp: '^\s*worker_connections\s+'
+    line: "    worker_connections {{ tcexam_nginx_worker_connections }};"
+  notify: Restart nginx
+
+- name: Set Nginx worker_processes to auto
+  ansible.builtin.lineinfile:
+    path: /etc/nginx/nginx.conf
+    regexp: '^\s*worker_processes\s+'
+    line: "worker_processes auto;"
+  notify: Restart nginx
+
+# ── PHP-FPM configuration ────────────────────────────────────────
+
+- name: Template PHP-FPM pool configuration
+  ansible.builtin.template:
+    src: php_fpm_pool.conf.j2
+    dest: "/etc/php/{{ tcexam_php_version }}/fpm/pool.d/www.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart php-fpm
+
+- name: Template PHP performance configuration
+  ansible.builtin.template:
+    src: php_performance.ini.j2
+    dest: "/etc/php/{{ tcexam_php_version }}/fpm/conf.d/99-tcexam-performance.ini"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart php-fpm
+
+# ── Start services ───────────────────────────────────────────────
+
+- name: Enable and start PHP-FPM
+  ansible.builtin.systemd:
+    name: "php{{ tcexam_php_version }}-fpm"
+    state: started
+    enabled: true
+
+- name: Enable and start Nginx
+  ansible.builtin.systemd:
+    name: nginx
+    state: started
+    enabled: true

@@ -1,0 +1,24 @@
+; PHP performance tuning — managed by Ansible
+; Optimized for TCExam under high-concurrency K6 load testing
+
+; --- Resource limits ---
+memory_limit = {{ tcexam_php_memory_limit }}
+max_execution_time = {{ tcexam_php_max_execution_time }}
+max_input_time = {{ tcexam_php_max_input_time }}
+
+; --- OPcache (critical for performance) ---
+opcache.enable = {{ tcexam_php_opcache_enable }}
+opcache.memory_consumption = {{ tcexam_php_opcache_memory }}
+opcache.interned_strings_buffer = 16
+opcache.max_accelerated_files = {{ tcexam_php_opcache_max_files }}
+opcache.validate_timestamps = {{ tcexam_php_opcache_validate_timestamps }}
+opcache.revalidate_freq = 0
+opcache.fast_shutdown = 1
+opcache.enable_cli = 0
+
+; --- Session (Redis) ---
+; Switching from file-based to Redis sessions eliminates per-request exclusive
+; file locks, which were the primary cause of login serialization at high VU.
+session.save_handler = redis
+session.save_path = "tcp://{{ tcexam_redis_host }}:{{ tcexam_redis_port }}?timeout=5"
+session.gc_maxlifetime = 3600

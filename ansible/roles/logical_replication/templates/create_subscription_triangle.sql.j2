@@ -1,0 +1,18 @@
+-- Create triangle subscription (idempotent)
+-- Subscription: {{ sub_name }}
+-- Subscribing to publication {{ pub_name }} on {{ publisher_fqdn }}
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_subscription WHERE subname = '{{ sub_name }}') THEN
+    CREATE SUBSCRIPTION {{ sub_name }}
+      CONNECTION 'host={{ publisher_fqdn }} port={{ postgresql_port }} dbname=postgres user={{ postgresql_superuser }} password={{ postgresql_superuser_password }}'
+      PUBLICATION {{ pub_name }}
+      WITH (
+        origin = '{{ origin }}',
+        copy_data = {{ copy_data | lower }}
+      );
+    RAISE NOTICE 'Created subscription {{ sub_name }}';
+  ELSE
+    RAISE NOTICE 'Subscription {{ sub_name }} already exists, skipping';
+  END IF;
+END $$;

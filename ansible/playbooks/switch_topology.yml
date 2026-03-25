@@ -1,0 +1,42 @@
+---
+- name: Switch cluster topology
+  hosts: db_nodes
+  become: true
+  serial: 1
+  vars_files:
+    - ../vault/secrets.yml
+  pre_tasks:
+    - name: Validate new topology
+      assert:
+        that:
+          - topology is defined
+          - topology in valid_topologies
+        fail_msg: >-
+          Invalid or missing topology variable.
+          Must be one of: {{ valid_topologies | default(['master_slave_streaming', 'master_slave_logical', 'multi_master']) | join(', ') }}.
+          Pass it with: -e topology=<value>
+      run_once: true
+
+    - name: Detect previous topology from Patroni config
+      slurp:
+        src: "{{ patroni_config_file | default('/etc/patroni/patroni.yml') }}"
+      register: patroni_config_raw
+      ignore_errors: true
+      run_once: true
+
+    - name: Set previous topology fact
+      set_fact:
+        previous_topology: "{{ (patroni_config_raw.content | b64decode | from_yaml).get('tags', {}).get('topology', 'unknown') }}"
+      when: patroni_config_raw is succeeded
+      run_once: true
+      ignore_errors: true
+
+    - name: Confirm topology switch
+      debug:
+        msg: >-
+          Switching from '{{ previous_topology | default('unknown') }}'
+          to '{{ topology }}'.
+      run_once: true
+
+  roles:
+    - role: topology_switcher

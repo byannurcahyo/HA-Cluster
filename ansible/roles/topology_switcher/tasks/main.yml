@@ -1,0 +1,400 @@
+---
+# topology_switcher/tasks/main.yml
+#
+# Orchestrates a full topology switch for the PostgreSQL HA cluster.
+# This role is designed to run against db_nodes with serial: 1 in the playbook,
+# but delegates many tasks to all nodes or specific nodes as needed.
+
+# ------------------------------------------------------------------
+# Step 1: Display current and target topology
+# ------------------------------------------------------------------
+- name: Display current and target topology
+  debug:
+    msg: >-
+      Topology switch requested.
+      Previous topology: {{ previous_topology | default('unknown') }}.
+      Target topology: {{ topology }}.
+      Nodes: {{ db_node_list | map(attribute='name') | list | join(', ') }}.
+  run_once: true
+
+- name: Validate target topology
+  assert:
+    that:
+      - topology is defined
+      - topology in valid_topologies
+    fail_msg: "Invalid topology '{{ topology }}'. Must be one of: {{ valid_topologies | join(', ') }}"
+  run_once: true
+
+# ------------------------------------------------------------------
+# Step 2-12: Main transition block with error handling
+# ------------------------------------------------------------------
+- name: Execute topology switch
+  block:
+
+    # ----------------------------------------------------------------
+    # Step 2: Stop Patroni on ALL DB nodes
+    # ----------------------------------------------------------------
+    - name: Stop Patroni service on all DB nodes
+      systemd:
+        name: "{{ patroni_service_name }}"
+        state: stopped
+      delegate_to: "{{ item.fqdn }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+
+    # ----------------------------------------------------------------
+    # Step 3: Wait for Patroni to fully stop
+    # ----------------------------------------------------------------
+    - name: Wait for Patroni to fully stop on all nodes
+      wait_for:
+        port: "{{ patroni_rest_port }}"
+        host: "{{ item.fqdn }}"
+        state: stopped
+        timeout: "{{ patroni_stop_timeout }}"
+      delegate_to: "{{ item.fqdn }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+
+    # ----------------------------------------------------------------
+    # Step 4: Clean up logical replication artifacts (if previous was MM)
+    # ----------------------------------------------------------------
+    - name: Clean logical replication artifacts
+      when:
+        - cleanup_replication_artifacts | bool
+        - previous_topology | default('') == 'multi_master'
+      block:
+
+        - name: Temporarily start PostgreSQL standalone on all nodes
+          command: >
+            {{ postgresql_bin_dir }}/pg_ctl start
+            -D {{ postgresql_data_dir }}
+            -o "-p {{ postgresql_port }} -c listen_addresses='localhost'"
+            -w -t {{ postgresql_stop_timeout }}
+          become: true
+          become_user: "{{ postgresql_superuser }}"
+          delegate_to: "{{ item.fqdn }}"
+          loop: "{{ db_node_list }}"
+          loop_control:
+            label: "{{ item.name }}"
+          run_once: true
+          register: pg_standalone_start
+          ignore_errors: true
+
+        - name: Wait for PostgreSQL to accept connections
+          wait_for:
+            port: "{{ postgresql_port }}"
+            host: 127.0.0.1
+            state: started
+            timeout: 30
+          delegate_to: "{{ item.fqdn }}"
+          loop: "{{ db_node_list }}"
+          loop_control:
+            label: "{{ item.name }}"
+          run_once: true
+          when: pg_standalone_start is succeeded
+
+        - name: Gather existing subscriptions
+          command: >
+            {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -U {{ postgresql_superuser }}
+            -t -A -c "SELECT subname FROM pg_subscription;"
+          become: true
+          become_user: "{{ postgresql_superuser }}"
+          delegate_to: "{{ item.fqdn }}"
+          loop: "{{ db_node_list }}"
+          loop_control:
+            label: "{{ item.name }}"
+          run_once: true
+          register: existing_subscriptions
+          changed_when: false
+          ignore_errors: true
+
+        - name: Drop all subscriptions
+          command: >
+            {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -U {{ postgresql_superuser }}
+            -c "ALTER SUBSCRIPTION {{ sub_item }} DISABLE;
+                ALTER SUBSCRIPTION {{ sub_item }} SET (slot_name = NONE);
+                DROP SUBSCRIPTION IF EXISTS {{ sub_item }};"
+          become: true
+          become_user: "{{ postgresql_superuser }}"
+          delegate_to: "{{ node_result.item.fqdn }}"
+          loop: "{{ existing_subscriptions.results | default([]) }}"
+          loop_control:
+            loop_var: node_result
+            label: "{{ node_result.item.name }}"
+          when:
+            - node_result.stdout is defined
+            - node_result.stdout | length > 0
+          vars:
+            sub_item: "{{ node_result.stdout_lines | default([]) }}"
+          ignore_errors: true
+
+        - name: Drop subscriptions individually per node
+          include_tasks: _drop_subscriptions.yml
+          loop: "{{ existing_subscriptions.results | default([]) }}"
+          loop_control:
+            loop_var: node_sub_result
+            label: "{{ node_sub_result.item.name | default('unknown') }}"
+          when:
+            - node_sub_result.stdout is defined
+            - node_sub_result.stdout | length > 0
+
+        - name: Gather existing publications
+          command: >
+            {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -U {{ postgresql_superuser }}
+            -t -A -c "SELECT pubname FROM pg_publication;"
+          become: true
+          become_user: "{{ postgresql_superuser }}"
+          delegate_to: "{{ item.fqdn }}"
+          loop: "{{ db_node_list }}"
+          loop_control:
+            label: "{{ item.name }}"
+          run_once: true
+          register: existing_publications
+          changed_when: false
+          ignore_errors: true
+
+        - name: Drop publications individually per node
+          include_tasks: _drop_publications.yml
+          loop: "{{ existing_publications.results | default([]) }}"
+          loop_control:
+            loop_var: node_pub_result
+            label: "{{ node_pub_result.item.name | default('unknown') }}"
+          when:
+            - node_pub_result.stdout is defined
+            - node_pub_result.stdout | length > 0
+
+    # ----------------------------------------------------------------
+    # Step 5: Clean etcd data for old scope(s)
+    # ----------------------------------------------------------------
+    - name: Clean etcd data for all possible scopes
+      when: cleanup_etcd_data | bool
+      block:
+
+        - name: Delete etcd data for master-slave scope
+          command: >
+            {{ etcdctl_bin }} del /service/{{ patroni_scope }} --prefix
+          environment:
+            ETCDCTL_API: "3"
+            ETCDCTL_ENDPOINTS: "{{ etcd_endpoints }}"
+          delegate_to: "{{ db_node_list[0].fqdn }}"
+          run_once: true
+          changed_when: true
+          ignore_errors: true
+
+        - name: Delete etcd data for multi-master per-node scopes
+          command: >
+            {{ etcdctl_bin }} del /service/{{ patroni_scope }}-{{ item.name }} --prefix
+          environment:
+            ETCDCTL_API: "3"
+            ETCDCTL_ENDPOINTS: "{{ etcd_endpoints }}"
+          delegate_to: "{{ db_node_list[0].fqdn }}"
+          loop: "{{ db_node_list }}"
+          loop_control:
+            label: "{{ item.name }}"
+          run_once: true
+          changed_when: true
+          ignore_errors: true
+
+    # ----------------------------------------------------------------
+    # Step 6: Stop PostgreSQL if temporarily started
+    # ----------------------------------------------------------------
+    - name: Stop PostgreSQL if temporarily started
+      command: >
+        {{ postgresql_bin_dir }}/pg_ctl stop
+        -D {{ postgresql_data_dir }}
+        -m fast -w -t {{ postgresql_stop_timeout }}
+      become: true
+      become_user: "{{ postgresql_superuser }}"
+      delegate_to: "{{ item.fqdn }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+      ignore_errors: true
+
+    # ----------------------------------------------------------------
+    # Step 7: Remove PostgreSQL data directories on all nodes
+    # ----------------------------------------------------------------
+    - name: Remove PostgreSQL data directories
+      when: remove_data_directories | bool
+      file:
+        path: "{{ postgresql_data_dir }}"
+        state: absent
+      delegate_to: "{{ item.fqdn }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+
+    - name: Recreate empty PostgreSQL data directories
+      when: remove_data_directories | bool
+      file:
+        path: "{{ postgresql_data_dir }}"
+        state: directory
+        owner: "{{ postgresql_superuser }}"
+        group: "{{ postgresql_superuser }}"
+        mode: "0700"
+      delegate_to: "{{ item.fqdn }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+
+    # ----------------------------------------------------------------
+    # Step 8: Re-template Patroni configuration with new topology
+    # ----------------------------------------------------------------
+    - name: Template Patroni configuration for new topology
+      template:
+        src: "patroni.yml.j2"
+        dest: "{{ patroni_config_file }}"
+        owner: "{{ postgresql_superuser }}"
+        group: "{{ postgresql_superuser }}"
+        mode: "0600"
+      delegate_to: "{{ item.fqdn }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+      vars:
+        current_node: "{{ item }}"
+
+    # ----------------------------------------------------------------
+    # Step 9: Start Patroni sequentially (node1 first — bootstraps as primary)
+    # ----------------------------------------------------------------
+    - name: Start Patroni on primary node (node1) first
+      systemd:
+        name: "{{ patroni_service_name }}"
+        state: started
+        enabled: true
+      delegate_to: "{{ db_node_list[0].fqdn }}"
+      run_once: true
+
+    - name: Wait for primary node Patroni API to respond
+      uri:
+        url: "http://{{ db_node_list[0].fqdn }}:{{ patroni_rest_port }}/health"
+        method: GET
+        status_code: [200]
+      register: primary_health
+      until: primary_health.status == 200
+      retries: "{{ (patroni_start_timeout / 5) | int }}"
+      delay: 5
+      delegate_to: "{{ db_node_list[0].fqdn }}"
+      run_once: true
+
+    - name: Start Patroni on remaining nodes sequentially
+      include_tasks: _start_replica_node.yml
+      loop: "{{ db_node_list[1:] }}"
+      loop_control:
+        loop_var: replica_node
+        label: "{{ replica_node.name }}"
+        pause: "{{ node_start_delay }}"
+
+    # ----------------------------------------------------------------
+    # Step 10: Wait for Patroni REST API on all nodes
+    # ----------------------------------------------------------------
+    - name: Wait for Patroni REST API on all nodes
+      uri:
+        url: "http://{{ item.fqdn }}:{{ patroni_rest_port }}/health"
+        method: GET
+        status_code: [200]
+      register: node_health
+      until: node_health.status == 200
+      retries: "{{ (patroni_api_wait_timeout / 5) | int }}"
+      delay: 5
+      delegate_to: "{{ item.fqdn }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+
+    # ----------------------------------------------------------------
+    # Step 11: Apply replication configuration for new topology
+    # ----------------------------------------------------------------
+    - name: Apply streaming replication configuration
+      include_role:
+        name: streaming_replication
+      when: topology in ['master_slave_streaming', 'master_slave_logical']
+
+    - name: Apply logical replication configuration
+      include_role:
+        name: logical_replication
+      when: topology == 'multi_master'
+
+    # ----------------------------------------------------------------
+    # Step 12: Verify cluster health
+    # ----------------------------------------------------------------
+    - name: Query Patroni cluster status
+      uri:
+        url: "http://{{ db_node_list[0].fqdn }}:{{ patroni_rest_port }}/cluster"
+        method: GET
+        return_content: true
+      register: cluster_status
+      delegate_to: "{{ db_node_list[0].fqdn }}"
+      run_once: true
+
+    - name: Display cluster health
+      debug:
+        msg: >-
+          Topology switch to '{{ topology }}' completed.
+          Cluster status: {{ cluster_status.json | default('unavailable') }}
+      run_once: true
+
+    - name: Verify all nodes are running
+      uri:
+        url: "http://{{ item.fqdn }}:{{ patroni_rest_port }}/health"
+        method: GET
+        status_code: [200]
+      delegate_to: "{{ item.fqdn }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+
+  rescue:
+
+    - name: RESCUE — Topology switch failed
+      debug:
+        msg: >-
+          CRITICAL: Topology switch to '{{ topology }}' FAILED.
+          Manual intervention may be required.
+          Attempting to stop any running PostgreSQL/Patroni processes for safety.
+
+    - name: RESCUE — Force stop PostgreSQL on all nodes
+      command: >
+        {{ postgresql_bin_dir }}/pg_ctl stop
+        -D {{ postgresql_data_dir }}
+        -m immediate -w -t 10
+      become: true
+      become_user: "{{ postgresql_superuser }}"
+      delegate_to: "{{ item.fqdn }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+      ignore_errors: true
+
+    - name: RESCUE — Stop Patroni on all nodes
+      systemd:
+        name: "{{ patroni_service_name }}"
+        state: stopped
+      delegate_to: "{{ item.fqdn }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+      ignore_errors: true
+
+    - name: RESCUE — Fail the play
+      fail:
+        msg: "Topology switch to '{{ topology }}' failed. Check the logs above for details."
+
+  always:
+
+    - name: Record topology switch result
+      debug:
+        msg: "Topology switch process for '{{ topology }}' has completed (check status above)."
+      run_once: true

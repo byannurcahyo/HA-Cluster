@@ -1,0 +1,40 @@
+; TCExam PHP-FPM pool — managed by Ansible
+; Optimized for high-concurrency K6 load testing
+
+[www]
+user = {{ tcexam_web_user }}
+group = {{ tcexam_web_group }}
+listen = /run/php/php{{ tcexam_php_version }}-fpm.sock
+listen.owner = {{ tcexam_web_user }}
+listen.group = {{ tcexam_web_group }}
+listen.mode = 0660
+; High backlog prevents nginx 502s when all workers are momentarily busy.
+; Requests queue in the kernel socket buffer rather than being rejected.
+listen.backlog = {{ tcexam_fpm_listen_backlog | default(4096) }}
+
+; --- Process manager ---
+; pm=static pre-forks all workers at startup, avoiding mid-ramp fork()
+; failures when vm.overcommit_memory=2 and there is no swap.
+; pm=dynamic/ondemand would spawn workers during the 1000-VU ramp which
+; can trigger ENOMEM under the strict overcommit policy.
+pm = {{ tcexam_fpm_pm }}
+pm.max_children = {{ tcexam_fpm_max_children }}
+{% if tcexam_fpm_pm != 'static' %}
+pm.start_servers = {{ tcexam_fpm_start_servers }}
+pm.min_spare_servers = {{ tcexam_fpm_min_spare_servers }}
+pm.max_spare_servers = {{ tcexam_fpm_max_spare_servers }}
+{% endif %}
+pm.max_requests = {{ tcexam_fpm_max_requests }}
+
+; --- Status page (for monitoring) ---
+pm.status_path = /fpm-status
+ping.path = /fpm-ping
+
+; --- Logging ---
+access.log = /var/log/php{{ tcexam_php_version }}-fpm-access.log
+slowlog = /var/log/php{{ tcexam_php_version }}-fpm-slow.log
+request_slowlog_timeout = 5s
+request_terminate_timeout = {{ tcexam_php_max_execution_time }}s
+
+; --- Security ---
+security.limit_extensions = .php

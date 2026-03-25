@@ -1,0 +1,206 @@
+---
+# tcexam_seeder/tasks/main.yml
+#
+# Seeds the TCExam database via Python seeder scripts.
+# Runs on the core node which has access to HAProxy.
+
+# ------------------------------------------------------------------
+# Step 1: Ensure Python3 and pip are installed
+# ------------------------------------------------------------------
+- name: Install Python3 and pip
+  apt:
+    name: "{{ python_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# ------------------------------------------------------------------
+# Step 2: Copy seeder scripts to core node
+# ------------------------------------------------------------------
+- name: Create seeder installation directory
+  file:
+    path: "{{ seeder_install_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Copy seeder scripts to core node
+  copy:
+    src: "{{ seeder_src_dir }}/"
+    dest: "{{ seeder_install_dir }}/"
+    owner: root
+    group: root
+    mode: "0755"
+  register: seeder_files_copied
+
+# ------------------------------------------------------------------
+# Step 3: Install Python requirements in virtualenv
+# ------------------------------------------------------------------
+- name: Create Python virtual environment
+  command: python3 -m venv {{ seeder_venv_dir }}
+  args:
+    creates: "{{ seeder_venv_dir }}/bin/activate"
+
+- name: Upgrade pip in virtualenv
+  pip:
+    name: pip
+    state: latest
+    virtualenv: "{{ seeder_venv_dir }}"
+
+- name: Install Python requirements
+  pip:
+    requirements: "{{ seeder_install_dir }}/{{ seeder_requirements }}"
+    virtualenv: "{{ seeder_venv_dir }}"
+  when: seeder_files_copied is changed or seeder_venv_dir is not exists
+
+# ------------------------------------------------------------------
+# Step 4: Create TCExam database if not exists
+# ------------------------------------------------------------------
+- name: Check if TCExam database exists
+  command: >
+    psql
+    -h {{ tcexam_db_host }}
+    -p {{ haproxy_write_port }}
+    -U {{ postgresql_superuser }}
+    -t -A -c "SELECT 1 FROM pg_database WHERE datname = '{{ tcexam_db_name }}';"
+  register: db_exists
+  changed_when: false
+  failed_when: false
+  environment:
+    PGPASSWORD: "{{ postgresql_superuser_password }}"
+  no_log: true
+
+- name: Create TCExam database
+  command: >
+    psql
+    -h {{ tcexam_db_host }}
+    -p {{ haproxy_write_port }}
+    -U {{ postgresql_superuser }}
+    -c "CREATE DATABASE {{ tcexam_db_name }};"
+  environment:
+    PGPASSWORD: "{{ postgresql_superuser_password }}"
+  when: db_exists.stdout | default('') | trim != '1'
+  no_log: true
+
+# ------------------------------------------------------------------
+# Step 5: Create TCExam database user if not exists
+# ------------------------------------------------------------------
+- name: Check if TCExam user exists
+  command: >
+    psql
+    -h {{ tcexam_db_host }}
+    -p {{ haproxy_write_port }}
+    -U {{ postgresql_superuser }}
+    -t -A -c "SELECT 1 FROM pg_roles WHERE rolname = '{{ tcexam_db_user }}';"
+  register: user_exists
+  changed_when: false
+  failed_when: false
+  environment:
+    PGPASSWORD: "{{ postgresql_superuser_password }}"
+  no_log: true
+
+- name: Create TCExam database user
+  command: >
+    psql
+    -h {{ tcexam_db_host }}
+    -p {{ haproxy_write_port }}
+    -U {{ postgresql_superuser }}
+    -c "CREATE USER {{ tcexam_db_user }} WITH PASSWORD '{{ tcexam_db_password }}';
+        GRANT ALL PRIVILEGES ON DATABASE {{ tcexam_db_name }} TO {{ tcexam_db_user }};"
+  environment:
+    PGPASSWORD: "{{ postgresql_superuser_password }}"
+  when: user_exists.stdout | default('') | trim != '1'
+  no_log: true
+
+# ------------------------------------------------------------------
+# Step 6: Run migration scripts from TCExam install directory
+# ------------------------------------------------------------------
+- name: Check for TCExam SQL install directory
+  stat:
+    path: "{{ tcexam_install_sql_dir }}"
+  register: tcexam_install_sql_dir_stat
+
+- name: Fail when migration is enabled but SQL directory is missing
+  fail:
+    msg: "TCExam SQL directory not found at {{ tcexam_install_sql_dir }}"
+  when:
+    - run_migrations | bool
+    - not tcexam_install_sql_dir_stat.stat.exists | default(false)
+
+- name: Run TCExam migration helper
+  command: >
+    {{ seeder_venv_dir }}/bin/python3
+    {{ seeder_install_dir }}/migrate.py
+    --sql-dir {{ tcexam_install_sql_dir }}
+    --host {{ tcexam_db_host }}
+    --port {{ haproxy_write_port }}
+    --dbname {{ tcexam_db_name }}
+    --user {{ postgresql_superuser }}
+  environment:
+    DB_PASSWORD: "{{ postgresql_superuser_password }}"
+  changed_when: false
+  no_log: true
+  when:
+    - run_migrations | bool
+    - tcexam_install_sql_dir_stat.stat.exists | default(false)
+
+- name: Ensure TCExam user can access schema objects
+  command: >
+    psql
+    -h {{ tcexam_db_host }}
+    -p {{ haproxy_write_port }}
+    -U {{ postgresql_superuser }}
+    -d {{ tcexam_db_name }}
+    -c "GRANT USAGE, CREATE ON SCHEMA public TO {{ tcexam_db_user }};
+        GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO {{ tcexam_db_user }};
+        GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO {{ tcexam_db_user }};
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO {{ tcexam_db_user }};
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO {{ tcexam_db_user }};"
+  environment:
+    PGPASSWORD: "{{ postgresql_superuser_password }}"
+  changed_when: false
+  no_log: true
+
+# ------------------------------------------------------------------
+# Step 6b: Performance indexes
+# ------------------------------------------------------------------
+# The default sessions table only has an index on cpsession_expiry.
+# Under high concurrency, session reads filter by BOTH cpsession_id
+# AND cpsession_expiry — a composite index covers both predicates and
+# avoids the extra heap fetch for the expiry filter.
+- name: Create composite index on tce_sessions for high-concurrency reads
+  command: >
+    psql
+    -h {{ tcexam_db_host }}
+    -p {{ haproxy_write_port }}
+    -U {{ postgresql_superuser }}
+    -d {{ tcexam_db_name }}
+    -c "CREATE INDEX IF NOT EXISTS idx_tce_sessions_id_expiry
+        ON tce_sessions (cpsession_id, cpsession_expiry);"
+  environment:
+    PGPASSWORD: "{{ postgresql_superuser_password }}"
+  changed_when: false
+  no_log: true
+
+# ------------------------------------------------------------------
+# Step 7: Run the seeder script
+# ------------------------------------------------------------------
+- name: Run TCExam seeder
+  command: >
+    {{ seeder_venv_dir }}/bin/python3 {{ seeder_install_dir }}/{{ seeder_script }}
+    --host {{ tcexam_db_host }}
+    --port {{ haproxy_write_port }}
+    --dbname {{ tcexam_db_name }}
+    --user {{ postgresql_superuser }}
+    --topology {{ topology }}
+  args:
+    chdir: "{{ seeder_install_dir }}"
+  environment:
+    DB_PASSWORD: "{{ postgresql_superuser_password }}"
+  register: seeder_result
+  changed_when: "'seeded' in seeder_result.stdout | default('') | lower"
+
+- name: Display seeder output
+  debug:
+    msg: "{{ seeder_result.stdout_lines | default(['No output']) }}"

@@ -1,0 +1,7 @@
+# Grafana systemd override — managed by Ansible
+[Unit]
+StartLimitIntervalSec={{ grafana_start_limit_interval_sec }}
+
+[Service]
+Restart={{ grafana_restart_policy }}
+RestartSec={{ grafana_restart_sec }}

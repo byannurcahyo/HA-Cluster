@@ -1,0 +1,202 @@
+---
+# =============================================================================
+# Main Deployment Playbook — Deploy Full HA Cluster
+# =============================================================================
+# Playbook ini deploy seluruh infrastruktur High Availability PostgreSQL cluster
+# dengan TCExam application dan monitoring stack.
+#
+# Usage:
+#   ansible-playbook playbooks/deploy.yml -e "topology=mm-triangle" --vault-password-file .vault-password
+#
+# Catatan Pembelajaran:
+# Awalnya saya pisahkan jadi banyak playbook terpisah (deploy_db.yml, deploy_app.yml,
+# deploy_monitoring.yml, dll) karena mengikuti best practice "separation of concerns".
+# Tapi untuk skripsi, lebih mudah dipahami kalau semua deployment steps ada dalam
+# satu playbook yang bisa di-run dari atas ke bawah. Tinggal skip dengan tags kalau
+# mau deploy sebagian saja.
+# =============================================================================
+
+# =============================================================================
+# STEP 1: Validate Topology Parameter
+# =============================================================================
+- name: Validate topology variable
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Ensure topology is valid
+      ansible.builtin.assert:
+        that:
+          - topology is defined
+          - topology in valid_topologies
+        fail_msg: >
+          Invalid topology '{{ topology | default("undefined") }}'.
+          Valid values: {{ valid_topologies | join(', ') }}
+        success_msg: "Deploying with topology: {{ topology }}"
+  tags: [always]
+
+# =============================================================================
+# STEP 2: Base System Setup (All Nodes)
+# =============================================================================
+- name: Base system setup on all hosts
+  hosts: all
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - common  # Setup timezone, NTP, sysctl, firewall, /etc/hosts
+  tags: [common, base]
+
+# =============================================================================
+# STEP 3: Database Cluster Deployment (DB Nodes)
+# =============================================================================
+# Install etcd + PostgreSQL + Patroni pada semua database nodes.
+# Patroni akan bootstrap cluster secara otomatis, node1 jadi leader pertama.
+- name: Deploy database cluster on DB nodes
+  hosts: db_nodes
+  become: true
+  serial: 1  # Install satu per satu, node1 dulu (untuk bootstrap cluster)
+  order: sorted  # Urutkan alphabetically (node1 -> node2 -> node3)
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - database_cluster  # Install etcd, PostgreSQL, Patroni
+  tags: [database, db]
+
+# =============================================================================
+# STEP 4: Replication Configuration (DB Nodes)
+# =============================================================================
+# Setelah Patroni cluster terbentuk, setup replication sesuai topology:
+# - ms-ring / ms-triangle: Streaming replication (binary replication)
+# - mm-ring / mm-triangle: Logical replication (row-based replication)
+- name: Configure streaming replication (Master-Slave topologies)
+  hosts: db_nodes
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - role: streaming_replication
+      when: topology in ['ms-ring', 'ms-triangle']
+  tags: [replication, streaming]
+
+- name: Configure logical replication (Multi-Master topologies)
+  hosts: db_nodes
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - role: logical_replication
+      when: topology in ['mm-ring', 'mm-triangle']
+  tags: [replication, logical]
+
+# =============================================================================
+# STEP 5: Load Balancer & Exporters Deployment (Core Node + DB Nodes)
+# =============================================================================
+# Install HAProxy di core node untuk load balancing.
+# Install exporters (node_exporter, postgres_exporter, haproxy_exporter) di semua node.
+- name: Deploy load balancer and exporters
+  hosts: core,db_nodes
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - loadbalancer  # Install HAProxy (core only) + exporters (all nodes)
+  tags: [loadbalancer, haproxy, exporters]
+
+# =============================================================================
+# STEP 6: TCExam Application Deployment (Core Node)
+# =============================================================================
+# Install TCExam (PHP web application) di core node.
+# TCExam akan connect ke HAProxy (localhost:5000/5001).
+- name: Deploy TCExam application on core node
+  hosts: core
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - tcexam  # Install Nginx, PHP-FPM, TCExam
+  tags: [tcexam, app]
+
+# =============================================================================
+# STEP 7: Monitoring Stack Deployment (Monitoring Node)
+# =============================================================================
+# Install Prometheus + Grafana + Pushgateway + Nginx di monitoring VM.
+# Monitoring VM adalah dedicated server terpisah dari cluster (untuk isolasi).
+- name: Deploy monitoring stack on monitoring node
+  hosts: monitoring
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - monitoring_stack  # Install Prometheus, Grafana, Pushgateway, Nginx
+  tags: [monitoring, prometheus, grafana]
+
+# =============================================================================
+# STEP 8: Verification
+# =============================================================================
+# Verify semua service running dengan benar.
+- name: Verify deployment
+  hosts: all
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  tasks:
+    - name: "[verify] Check database cluster health (DB nodes)"
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ patroni_rest_port }}/health"
+        method: GET
+        status_code: 200
+      when: inventory_hostname in groups['db_nodes']
+      register: patroni_health_check
+      retries: 3
+      delay: 5
+      until: patroni_health_check.status == 200
+      tags: [verify]
+
+    - name: "[verify] Check HAProxy stats page (Core node)"
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ haproxy_stats_port }}/"
+        method: GET
+        status_code: 200
+      when: inventory_hostname in groups['core_node']
+      register: haproxy_stats_check
+      retries: 3
+      delay: 5
+      until: haproxy_stats_check.status == 200
+      tags: [verify]
+
+    - name: "[verify] Check Grafana web UI (Monitoring node)"
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ grafana_port }}/api/health"
+        method: GET
+        status_code: 200
+      when: inventory_hostname in groups['monitoring_node']
+      register: grafana_health_check
+      retries: 3
+      delay: 5
+      until: grafana_health_check.status == 200
+      tags: [verify]
+
+    - name: "[verify] Display deployment summary"
+      ansible.builtin.debug:
+        msg: |
+          ========================================
+          Deployment Summary
+          ========================================
+          Topology: {{ topology }}
+          Database Nodes: {{ groups['db_nodes'] | join(', ') }}
+          Core Node: {{ groups['core_node'] | join(', ') }}
+          Monitoring Node: {{ groups['monitoring_node'] | join(', ') }}
+          
+          Access Points:
+          - TCExam: http://core.{{ domain }}/
+          - HAProxy Stats: http://core.{{ domain }}:{{ haproxy_stats_port }}/
+          - Grafana: http://monitoring.{{ domain }}/
+          - Prometheus: http://monitoring.{{ domain }}/prometheus/
+          
+          Database Access:
+          - Write (primary): core.{{ domain }}:{{ haproxy_write_port }}
+          - Read (all nodes): core.{{ domain }}:{{ haproxy_read_port }}
+          ========================================
+      run_once: true
+      tags: [verify]

@@ -1,0 +1,23 @@
+---
+# roles/common default variables
+common_packages:
+  - apt-transport-https
+  - ca-certificates
+  - curl
+  - gnupg
+  - lsb-release
+  - software-properties-common
+  - python3-pip
+  - python3-venv
+  - python3-setuptools
+  - acl
+  - chrony
+  - ufw
+  - jq
+  - wget
+  - vim
+  - htop
+  - iotop
+  - net-tools
+  - dnsutils
+  - rsync

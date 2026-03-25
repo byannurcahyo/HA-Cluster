@@ -1,0 +1,17 @@
+#!/bin/bash
+# Push node_exporter metrics to pushgateway
+# Script to be run on core server to push metrics to monitoring VM pushgateway
+
+PUSHGATEWAY_URL="{{ pushgateway_url }}"
+INSTANCE="core.{{ domain }}"
+JOB="node_exporter"
+
+# Get metrics from node_exporter
+curl -s http://127.0.0.1:{{ node_exporter_port }}/metrics | \
+  curl -s --data-binary @- "${PUSHGATEWAY_URL}/metrics/job/${JOB}/instance/${INSTANCE}"
+
+JOB="haproxy_exporter"
+
+# Get metrics from haproxy_exporter
+curl -s http://127.0.0.1:{{ haproxy_exporter_port }}/metrics | \
+  curl -s --data-binary @- "${PUSHGATEWAY_URL}/metrics/job/${JOB}/instance/${INSTANCE}"

@@ -1,0 +1,38 @@
+# Prometheus configuration — managed by Ansible
+# Do not edit manually
+
+global:
+  scrape_interval: {{ prometheus_scrape_interval }}
+  evaluation_interval: {{ prometheus_evaluation_interval }}
+
+rule_files:
+  - "{{ prometheus_config_dir }}/rules/*.yml"
+
+scrape_configs:
+  - job_name: 'node_exporter'
+    static_configs:
+      - targets:
+{% for node in db_node_list %}
+          - '{{ node.fqdn }}:{{ node_exporter_port }}'
+{% endfor %}
+
+  - job_name: 'postgres_exporter'
+    static_configs:
+      - targets:
+{% for node in db_node_list %}
+          - '{{ node.fqdn }}:{{ postgres_exporter_port }}'
+{% endfor %}
+
+  - job_name: 'patroni'
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+{% for node in db_node_list %}
+          - '{{ node.fqdn }}:{{ patroni_rest_port }}'
+{% endfor %}
+
+  - job_name: 'pushgateway'
+    honor_labels: true
+    static_configs:
+      - targets:
+          - '127.0.0.1:{{ pushgateway_port }}'

@@ -1,0 +1,275 @@
+---
+# streaming_replication/tasks/main.yml
+#
+# Verifies and monitors Patroni-managed streaming replication
+# for ms-ring (cascade) and ms-triangle (fan-out) topologies.
+
+- name: Verify streaming replication setup
+  when: topology in ['ms-ring', 'ms-triangle']
+  block:
+    # -------------------------------------------------------------------------
+    # 1. Wait for all Patroni nodes to be healthy
+    # -------------------------------------------------------------------------
+    - name: Wait for Patroni REST API to be up on all nodes
+      ansible.builtin.uri:
+        url: "http://{{ hostvars[item]['ansible_host'] }}:{{ patroni_rest_port }}/patroni"
+        method: GET
+        status_code: 200
+        return_content: true
+      register: patroni_api
+      until: patroni_api.status == 200
+      retries: "{{ patroni_health_check_retries }}"
+      delay: "{{ patroni_health_check_delay }}"
+      loop: "{{ groups['db_nodes'] }}"
+      loop_control:
+        label: "{{ item }}"
+      tags: [verify]
+
+    - name: Wait for Patroni cluster to elect a primary
+      ansible.builtin.command: patronictl -c /etc/patroni/patroni.yml list
+      register: primary_check_wait
+      changed_when: false
+      retries: "{{ patroni_health_check_retries }}"
+      delay: "{{ patroni_health_check_delay }}"
+      until: "'Leader' in primary_check_wait.stdout"
+      delegate_to: "{{ groups['db_nodes'][0] }}"
+      run_once: true
+      tags: [verify]
+
+    # -------------------------------------------------------------------------
+    # 2. Identify the current primary node
+    # -------------------------------------------------------------------------
+    - name: Check which node is primary
+      ansible.builtin.uri:
+        url: "http://{{ hostvars[item]['ansible_host'] }}:{{ patroni_rest_port }}/primary"
+        method: GET
+        status_code: [200, 503]
+        return_content: true
+      register: primary_check
+      loop: "{{ groups['db_nodes'] }}"
+      loop_control:
+        label: "{{ item }}"
+      tags: [verify]
+
+    - name: Set primary node fact
+      ansible.builtin.set_fact:
+        primary_node: "{{ item.item }}"
+        primary_host: "{{ hostvars[item.item]['ansible_host'] }}"
+      when: item.status == 200
+      loop: "{{ primary_check.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      tags: [verify]
+
+    - name: Display identified primary
+      ansible.builtin.debug:
+        msg: "Primary node: {{ primary_node }} ({{ primary_host }})"
+      tags: [verify]
+
+    # -------------------------------------------------------------------------
+    # 3. Verify replication status on the primary
+    # -------------------------------------------------------------------------
+    - name: Query pg_stat_replication on primary
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d postgres -t -A -F '|' -c \
+          "SELECT client_addr, application_name, state, sync_state, sent_lsn, write_lsn, flush_lsn, replay_lsn
+           FROM pg_stat_replication
+           ORDER BY application_name;"
+      become: true
+      become_user: postgres
+      delegate_to: "{{ primary_node }}"
+      register: primary_replication_status
+      changed_when: false
+      tags: [verify]
+
+    - name: Display primary replication status
+      ansible.builtin.debug:
+        msg: "{{ primary_replication_status.stdout_lines }}"
+      tags: [verify]
+
+    # -------------------------------------------------------------------------
+    # 4. ms-ring: Verify cascade chain (primary → node2 → node3)
+    # -------------------------------------------------------------------------
+    - name: "ms-ring: Identify replica nodes in cascade order"
+      ansible.builtin.set_fact:
+        cascade_mid_node: "{{ (db_node_list | map(attribute='name') | list)[1] }}"
+        cascade_end_node: "{{ (db_node_list | map(attribute='name') | list)[2] }}"
+      when: topology == 'ms-ring'
+      tags: [verify]
+
+    - name: "ms-ring: Verify primary has mid-cascade replica connected"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d postgres -t -A -c \
+          "SELECT count(*) FROM pg_stat_replication
+           WHERE application_name = '{{ cascade_mid_node }}'
+             AND state = 'streaming';"
+      become: true
+      become_user: postgres
+      delegate_to: "{{ primary_node }}"
+      register: mid_replica_check
+      changed_when: false
+      failed_when: mid_replica_check.stdout | trim | int < 1
+      when: topology == 'ms-ring'
+      tags: [verify]
+
+    - name: "ms-ring: Query pg_stat_replication on mid-cascade node"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d postgres -t -A -F '|' -c \
+          "SELECT client_addr, application_name, state, sync_state
+           FROM pg_stat_replication;"
+      become: true
+      become_user: postgres
+      delegate_to: "{{ cascade_mid_node }}"
+      register: mid_node_replication
+      changed_when: false
+      when: topology == 'ms-ring'
+      tags: [verify]
+
+    - name: "ms-ring: Check end-cascade replica stream from mid node"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d postgres -t -A -c \
+          "SELECT count(*) FROM pg_stat_replication
+           WHERE application_name = '{{ cascade_end_node }}'
+             AND state = 'streaming';"
+      become: true
+      become_user: postgres
+      delegate_to: "{{ cascade_mid_node }}"
+      register: end_replica_check
+      changed_when: false
+      when: topology == 'ms-ring'
+      tags: [verify]
+
+    - name: "ms-ring: Reinitialize end-cascade replica when stream is broken"
+      ansible.builtin.command: >
+        patronictl -c /etc/patroni/patroni.yml reinit {{ patroni_scope }} {{ cascade_end_node }} --force
+      delegate_to: "{{ primary_node }}"
+      register: end_replica_reinit
+      changed_when: true
+      when:
+        - topology == 'ms-ring'
+        - inventory_hostname == primary_node
+        - end_replica_check.stdout | trim | int < 1
+      tags: [verify]
+
+    - name: "ms-ring: Wait for end-cascade replica to stream from mid node"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d postgres -t -A -c \
+          "SELECT count(*) FROM pg_stat_replication
+           WHERE application_name = '{{ cascade_end_node }}'
+             AND state = 'streaming';"
+      become: true
+      become_user: postgres
+      delegate_to: "{{ cascade_mid_node }}"
+      register: end_replica_check_after_reinit
+      changed_when: false
+      retries: "{{ patroni_health_check_retries }}"
+      delay: "{{ patroni_health_check_delay }}"
+      until: end_replica_check_after_reinit.stdout | trim | int >= 1
+      when:
+        - topology == 'ms-ring'
+        - end_replica_check.stdout | trim | int < 1
+      tags: [verify]
+
+    - name: "ms-ring: Verify end-cascade replica streams from mid node"
+      ansible.builtin.assert:
+        that:
+          - (end_replica_check.stdout | trim | int) >= 1 or (end_replica_check_after_reinit.stdout | default('0') | trim | int) >= 1
+        fail_msg: >-
+          End-cascade replica {{ cascade_end_node }} is not streaming from {{ cascade_mid_node }}.
+      when: topology == 'ms-ring'
+      tags: [verify]
+
+    - name: "ms-ring: Display cascade chain status"
+      ansible.builtin.debug:
+        msg: >-
+          Cascade chain verified: {{ primary_node }} → {{ cascade_mid_node }} → {{ cascade_end_node }}.
+          Mid-node downstream replicas: {{ mid_node_replication.stdout_lines | default([]) }}
+      when: topology == 'ms-ring'
+      tags: [verify]
+
+    # -------------------------------------------------------------------------
+    # 5. ms-triangle: Verify both replicas connect directly to primary
+    # -------------------------------------------------------------------------
+    - name: "ms-triangle: Verify primary has exactly 2 streaming replicas"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d postgres -t -A -c \
+          "SELECT count(*) FROM pg_stat_replication WHERE state = 'streaming';"
+      become: true
+      become_user: postgres
+      delegate_to: "{{ primary_node }}"
+      register: triangle_replica_count
+      changed_when: false
+      failed_when: triangle_replica_count.stdout | trim | int != 2
+      when: topology == 'ms-triangle'
+      tags: [verify]
+
+    - name: "ms-triangle: Display fan-out replication status"
+      ansible.builtin.debug:
+        msg: >-
+          Triangle topology verified: primary {{ primary_node }} has
+          {{ triangle_replica_count.stdout | trim }} streaming replicas
+          connected directly.
+      when: topology == 'ms-triangle'
+      tags: [verify]
+
+    # -------------------------------------------------------------------------
+    # 6. Log replication lag for each replica
+    # -------------------------------------------------------------------------
+    - name: Query replication lag on primary
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d postgres -t -A -F '|' -c \
+          "SELECT application_name,
+                  state,
+                  sent_lsn,
+                  write_lsn,
+                  flush_lsn,
+                  replay_lsn,
+                  pg_wal_lsn_diff(sent_lsn, replay_lsn) AS replay_lag_bytes,
+                  COALESCE(write_lag, '0s') AS write_lag,
+                  COALESCE(flush_lag, '0s') AS flush_lag,
+                  COALESCE(replay_lag, '0s') AS replay_lag
+           FROM pg_stat_replication
+           ORDER BY application_name;"
+      become: true
+      become_user: postgres
+      delegate_to: "{{ primary_node }}"
+      register: replication_lag
+      changed_when: false
+      tags: [verify]
+
+    - name: Display replication lag for all replicas
+      ansible.builtin.debug:
+        msg: |
+          Replication lag report (from primary {{ primary_node }}):
+          Format: application_name|state|sent_lsn|write_lsn|flush_lsn|replay_lsn|replay_lag_bytes|write_lag|flush_lag|replay_lag
+          {% for line in replication_lag.stdout_lines %}
+          {{ line }}
+          {% endfor %}
+      tags: [verify]
+
+    - name: "ms-ring: Query replication lag on mid-cascade node"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d postgres -t -A -F '|' -c \
+          "SELECT application_name,
+                  state,
+                  pg_wal_lsn_diff(sent_lsn, replay_lsn) AS replay_lag_bytes,
+                  COALESCE(replay_lag, '0s') AS replay_lag
+           FROM pg_stat_replication
+           ORDER BY application_name;"
+      become: true
+      become_user: postgres
+      delegate_to: "{{ cascade_mid_node }}"
+      register: mid_node_lag
+      changed_when: false
+      when: topology == 'ms-ring'
+      tags: [verify]
+
+    - name: "ms-ring: Display mid-cascade replication lag"
+      ansible.builtin.debug:
+        msg: |
+          Replication lag from mid-cascade node {{ cascade_mid_node }}:
+          {% for line in mid_node_lag.stdout_lines %}
+          {{ line }}
+          {% endfor %}
+      when: topology == 'ms-ring'
+      tags: [verify]

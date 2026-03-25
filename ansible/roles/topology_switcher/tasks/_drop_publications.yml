@@ -1,0 +1,15 @@
+---
+# _drop_publications.yml
+# Called per node from main.yml to drop each publication individually.
+
+- name: "Drop publications on {{ node_pub_result.item.name }}"
+  command: >
+    {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -U {{ postgresql_superuser }}
+    -c "DROP PUBLICATION IF EXISTS {{ item }};"
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  delegate_to: "{{ node_pub_result.item.fqdn }}"
+  loop: "{{ node_pub_result.stdout_lines | default([]) }}"
+  loop_control:
+    label: "{{ item }}"
+  ignore_errors: true

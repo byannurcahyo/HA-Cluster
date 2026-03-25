@@ -1,0 +1,59 @@
+---
+# =============================================================================
+# Playbook: deploy_monitoring.yml — Deploy Monitoring Stack
+# =============================================================================
+# Usage:
+#   ansible-playbook playbooks/deploy_monitoring.yml --vault-password-file .vault-password
+#
+# Deploys:
+#   - node_exporter on ALL hosts (db_nodes, core_node, monitoring_node)
+#   - postgres_exporter + haproxy_exporter on their respective nodes (via exporters role)
+#   - Prometheus on monitoring_node
+#   - Grafana on monitoring_node
+#   - Nginx reverse proxy on monitoring_node (/ → Grafana, /prometheus/ → Prometheus)
+
+- name: Base system setup on monitoring node
+  hosts: monitoring_node
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - common
+  tags: [common]
+
+- name: Deploy exporters on all hosts
+  hosts: all
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - exporters
+  tags: [exporters]
+
+- name: Deploy Prometheus on monitoring node
+  hosts: monitoring_node
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - pushgateway
+    - prometheus
+  tags: [prometheus]
+
+- name: Deploy Grafana on monitoring node
+  hosts: monitoring_node
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - grafana
+  tags: [grafana]
+
+- name: Deploy Nginx reverse proxy on monitoring node
+  hosts: monitoring_node
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - nginx_monitoring
+  tags: [nginx]

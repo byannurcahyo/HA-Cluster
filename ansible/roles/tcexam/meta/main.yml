@@ -1,0 +1,22 @@
+---
+galaxy_info:
+  role_name: tcexam
+  author: accioxt
+  description: Deploy TCExam with Apache and PHP on core node
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+  galaxy_tags:
+    - tcexam
+    - apache
+    - php
+    - exam
+
+dependencies: []

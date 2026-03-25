@@ -1,0 +1,40 @@
+# Ansible Vault password
+.vault-password
+
+# Python
+*.pyc
+__pycache__/
+*.pyo
+*.egg-info/
+dist/
+build/
+venv/
+.venv/
+*.egg
+
+# Node / K6
+node_modules/
+
+# Ansible
+*.retry
+
+# Test results
+docs/results/**/*.csv
+docs/results/**/*.json
+docs/results/**/*.png
+docs/results/**/*.pdf
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.local

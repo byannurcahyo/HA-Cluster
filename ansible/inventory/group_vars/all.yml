@@ -1,0 +1,139 @@
+---
+# =============================================================================
+# Global Variables — Shared across ALL hosts
+# =============================================================================
+# File ini berisi semua variabel global yang digunakan di semua server.
+# 
+# Catatan Pembelajaran:
+# Awalnya saya pisahkan variabel ke banyak file terpisah per komponen, tapi
+# ternyata malah bikin bingung dan harus buka banyak file untuk lihat config.
+# Untuk skripsi, lebih baik terpusat di sini (kecuali yang benar-benar spesifik
+# per group seperti firewall rules).
+# =============================================================================
+
+# --- Domain ---
+# Domain yang digunakan untuk semua server. Semua hostname akan jadi subdomain
+# dari domain ini (node1.byannurcahyo.my.id, monitoring.byannurcahyo.my.id, dll)
+domain: "byannurcahyo.my.id"
+
+# --- Topology ---
+# Ada 4 topology yang di-support di skripsi ini:
+# - ms-ring: Master-Slave dengan streaming replication (3 node dalam ring)
+# - ms-triangle: Master-Slave dengan streaming replication (3 node dalam triangle)
+# - mm-ring: Multi-Master dengan logical replication (3 node dalam ring)
+# - mm-triangle: Multi-Master dengan logical replication (3 node dalam triangle)
+# Default: ms-ring (paling stabil dan mudah di-manage)
+# Override saat deployment: -e "topology=mm-triangle"
+topology: "ms-ring"
+valid_topologies:
+  - "ms-ring"
+  - "ms-triangle"
+  - "mm-ring"
+  - "mm-triangle"
+
+# --- PostgreSQL Configuration ---
+# PostgreSQL 17 adalah versi terbaru saat skripsi ini dibuat (rilis Sept 2024).
+# Saya pilih versi 17 karena:
+# - Support logical replication yang lebih baik (untuk multi-master)
+# - Performance improvement untuk high-concurrency workload
+# - Better monitoring metrics exposure
+postgresql_version: "17"
+postgresql_port: 5432
+postgresql_data_dir: "/var/lib/postgresql/{{ postgresql_version }}/main"
+postgresql_bin_dir: "/usr/lib/postgresql/{{ postgresql_version }}/bin"
+postgresql_config_dir: "/etc/postgresql/{{ postgresql_version }}/main"
+postgresql_superuser: "postgres"
+
+# Max connections di-set 500 karena load test pakai 100 VUs x 5 = 500 concurrent users
+# Tiap user bisa buka beberapa koneksi (untuk read + write), jadi perlu buffer.
+postgresql_max_connections: 500
+
+# --- Patroni (PostgreSQL HA Manager) ---
+# Patroni adalah tool yang membuat PostgreSQL jadi highly available.
+# Version 4.1.0 adalah latest stable version.
+patroni_version: "4.1.0"
+patroni_rest_port: 8008  # REST API untuk health check dan control
+
+# Users untuk replication
+patroni_replication_user: "replicator"  # User untuk streaming replication
+patroni_rewind_user: "rewind_user"      # User untuk pg_rewind (rebuild replica)
+
+# Cluster scope: nama cluster di etcd. Untuk multi-master, tiap node punya
+# scope sendiri (pgcluster-node1, pgcluster-node2, dll). Untuk master-slave,
+# semua node dalam satu scope (pgcluster).
+patroni_scope: "pgcluster"
+patroni_namespace: "/service"
+
+# --- etcd (Distributed Configuration Store) ---
+# etcd digunakan untuk menyimpan metadata cluster (leader info, config, dll).
+# Patroni menggunakan etcd untuk leader election dan coordination.
+etcd_client_port: 2379  # Port untuk client communication
+etcd_peer_port: 2380    # Port untuk peer-to-peer communication
+etcd_cluster_token: "pgcluster-etcd"
+etcd_data_dir: "/var/lib/etcd"
+etcd_config_dir: "/etc/etcd"
+
+# --- HAProxy (Load Balancer) ---
+# HAProxy routing traffic ke PostgreSQL cluster. Ada 2 backend:
+# - Write backend (port 5000): untuk INSERT/UPDATE/DELETE, route ke primary saja
+# - Read backend (port 5001): untuk SELECT, route ke semua node (load distribution)
+haproxy_write_port: 5000  # Read-Write port (primary only)
+haproxy_read_port: 5001   # Read-Only port (all nodes)
+haproxy_stats_port: 7000  # Stats page untuk monitoring HAProxy
+
+# --- Monitoring Stack ---
+# Prometheus scrape metrics dari exporters, Grafana visualisasi data.
+prometheus_port: 9090
+grafana_port: 3000
+
+# Exporter ports (metrics collectors)
+node_exporter_port: 9100      # System metrics (CPU, RAM, Disk, Network)
+postgres_exporter_port: 9187  # PostgreSQL metrics (connections, queries, replication lag)
+haproxy_exporter_port: 9101   # HAProxy metrics (request rate, backend status)
+
+# --- TCExam Application ---
+# TCExam adalah aplikasi exam online yang digunakan untuk load testing.
+# Data Indonesian language exam questions (59 soal jaringan komputer SMK).
+tcexam_db_name: "tcexam"
+tcexam_db_user: "tcexam"
+tcexam_web_root: "/var/www/tcexam"
+tcexam_repo: "https://github.com/tecnickcom/tcexam.git"
+
+# --- DB Nodes List ---
+# List semua database nodes untuk iterasi di templates (etcd, Patroni, HAProxy)
+# IP address adalah public IP dari Tencent Cloud
+db_node_list:
+  - name: node1
+    fqdn: "node1.{{ domain }}"
+    ip: "43.156.180.191"
+  - name: node2
+    fqdn: "node2.{{ domain }}"
+    ip: "43.128.114.167"
+  - name: node3
+    fqdn: "node3.{{ domain }}"
+    ip: "101.32.168.243"
+
+# --- System Configuration ---
+# Timezone untuk semua server (Indonesia Western Time)
+system_timezone: "Asia/Jakarta"
+
+# NTP servers untuk time synchronization (penting untuk replication)
+ntp_servers:
+  - "0.id.pool.ntp.org"
+  - "1.id.pool.ntp.org"
+  - "2.id.pool.ntp.org"
+
+# --- System Tuning ---
+# Kernel parameters untuk optimize network dan memory management.
+# Catatan Pembelajaran:
+# - vm.overcommit_memory=1: Sempat pakai mode 2 (strict), tapi PHP-FPM gagal fork workers
+#   karena kernel menghitung memory_limit PHP sebagai virtual allocation. Mode 1 (heuristic)
+#   lebih cocok untuk aplikasi web dengan banyak workers.
+# - net.core.somaxconn: Dinaikkan dari default 128 ke 65535 untuk handle burst connections
+sysctl_params:
+  vm.swappiness: 1  # Minimize swap usage (prefer RAM)
+  vm.overcommit_memory: 1  # Allow overcommit (heuristic mode)
+  net.core.somaxconn: 65535  # Max socket listen backlog
+  net.ipv4.tcp_max_syn_backlog: 65535  # Max SYN backlog
+  net.ipv4.ip_local_port_range: "1024 65535"  # Ephemeral port range
+  net.ipv4.tcp_tw_reuse: 1  # Reuse TIME_WAIT sockets for new connections

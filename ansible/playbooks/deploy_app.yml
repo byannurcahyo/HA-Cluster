@@ -1,0 +1,33 @@
+---
+# =============================================================================
+# Playbook: deploy_app.yml — Deploy TCExam Application
+# =============================================================================
+# Usage:
+#   ansible-playbook playbooks/deploy_app.yml --vault-password-file .vault-password
+
+- name: Base system setup on core node
+  hosts: core
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - common
+  tags: [common]
+
+- name: Deploy HAProxy on core node
+  hosts: core
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - haproxy
+  tags: [haproxy]
+
+- name: Deploy TCExam application
+  hosts: core
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - tcexam
+  tags: [tcexam]

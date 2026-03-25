@@ -1,0 +1,72 @@
+# =============================================================================
+# PostgreSQL Cluster Topology Evaluation — Makefile
+# =============================================================================
+# Usage:
+#   make deploy TOPOLOGY=ms-ring
+#   make switch TOPOLOGY=ms-triangle
+#   make test TOPOLOGY=ms-ring SCENARIO=baseline
+#   make report TOPOLOGY=ms-ring
+
+.PHONY: deploy deploy-db deploy-monitoring deploy-app switch seed verify reset clean-testdata test report help
+
+TOPOLOGY ?= ms-ring
+SCENARIO ?= baseline
+K6_ARGS ?=
+VAULT_ARGS = --vault-password-file .vault-password
+ANSIBLE_DIR = ansible
+PLAYBOOK_DIR = $(ANSIBLE_DIR)/playbooks
+
+help: ## Show this help
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
+
+deploy: ## Full deployment (all components)
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/deploy.yml -e "topology=$(TOPOLOGY)" $(VAULT_ARGS)
+
+deploy-db: ## Deploy database cluster only
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/deploy.yml -e "topology=$(TOPOLOGY)" $(VAULT_ARGS) --tags database,replication
+
+deploy-monitoring: ## Deploy monitoring stack only
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/deploy.yml $(VAULT_ARGS) --tags monitoring
+
+deploy-app: ## Deploy TCExam application only
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/deploy.yml -e "topology=$(TOPOLOGY)" $(VAULT_ARGS) --tags tcexam,loadbalancer
+
+switch: ## Switch cluster topology
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/switch_topology.yml -e "topology=$(TOPOLOGY)" $(VAULT_ARGS)
+
+seed: ## Seed TCExam test data
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/seed_data.yml -e "topology=$(TOPOLOGY)" $(VAULT_ARGS)
+
+verify: ## Verify cluster health
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/verify_cluster.yml -e "topology=$(TOPOLOGY)" $(VAULT_ARGS)
+
+reset: ## Full reset and re-init topology
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/reset_topology.yml -e "topology=$(TOPOLOGY)" $(VAULT_ARGS)
+
+test: clean-testdata ## Run K6 load test (clears leftover test sessions first)
+	cd k6 && ./run.sh --topology $(TOPOLOGY) --scenario $(SCENARIO) $(K6_ARGS)
+
+clean-testdata: ## Truncate leftover test sessions/logs from previous runs
+	ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no root@43.156.180.191 \
+	  "sudo -u postgres psql -d tcexam -c \"TRUNCATE TABLE tce_tests_logs_answers RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_tests_logs RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_tests_users RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_sessions RESTART IDENTITY CASCADE;\""
+
+report: ## Generate analysis report
+	cd scripts/reporting && python3 main.py --topology $(TOPOLOGY)
+
+failover-inject: ## Inject failure on primary
+	cd scripts/failover && bash inject_failure.sh node1
+
+failover-monitor: ## Monitor for recovery and record RTO
+	cd scripts/failover && bash record_rto.sh $$(date +%s)
+
+consistency-check: ## Check data consistency across nodes
+	cd scripts/failover && python3 verify_consistency.py
+
+status: ## Quick cluster status
+	cd scripts/utils && bash cluster_status.sh
+
+lint: ## Lint Ansible playbooks
+	cd $(ANSIBLE_DIR) && ansible-lint playbooks/ roles/
+
+ping: ## Test connectivity to all nodes
+	cd $(ANSIBLE_DIR) && ansible all -m ping $(VAULT_ARGS)

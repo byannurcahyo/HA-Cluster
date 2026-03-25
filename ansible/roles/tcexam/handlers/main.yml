@@ -1,0 +1,15 @@
+---
+- name: Restart nginx
+  ansible.builtin.systemd:
+    name: nginx
+    state: restarted
+
+- name: Restart php-fpm
+  ansible.builtin.systemd:
+    name: "php{{ tcexam_php_version }}-fpm"
+    state: restarted
+
+- name: Restart redis
+  ansible.builtin.systemd:
+    name: redis-server
+    state: restarted

@@ -1,0 +1,23 @@
+[Unit]
+Description=Prometheus HAProxy Exporter
+Documentation=https://github.com/prometheus/haproxy_exporter
+After=network-online.target haproxy.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/local/bin/haproxy_exporter \
+    --web.listen-address=:{{ haproxy_exporter_port }} \
+    --haproxy.scrape-uri=unix:/run/haproxy/admin.sock
+Restart=on-failure
+RestartSec=5
+SyslogIdentifier=haproxy_exporter
+
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

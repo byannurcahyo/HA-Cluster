@@ -1,0 +1,52 @@
+---
+# topology_switcher defaults
+
+# Target topology to switch to (must be one of valid_topologies)
+# topology: "master_slave_streaming"
+
+# Valid topology choices
+valid_topologies:
+  - master_slave_streaming
+  - master_slave_logical
+  - multi_master
+
+# Patroni settings
+patroni_rest_port: 8008
+patroni_scope: "pgcluster"
+patroni_config_dir: /etc/patroni
+patroni_config_file: "{{ patroni_config_dir }}/patroni.yml"
+patroni_service_name: patroni
+
+# PostgreSQL settings
+postgresql_data_dir: /var/lib/postgresql/data
+postgresql_bin_dir: /usr/lib/postgresql/16/bin
+postgresql_port: 5432
+postgresql_superuser: postgres
+
+# etcd settings
+etcd_client_port: 2379
+etcd_endpoints: "http://127.0.0.1:{{ etcd_client_port }}"
+etcdctl_bin: /usr/bin/etcdctl
+
+# DB node list — override in inventory or group_vars
+# db_node_list:
+#   - { name: "node1", fqdn: "db-node1.local" }
+#   - { name: "node2", fqdn: "db-node2.local" }
+#   - { name: "node3", fqdn: "db-node3.local" }
+
+# Timeouts (seconds)
+patroni_stop_timeout: 60
+patroni_start_timeout: 120
+patroni_api_wait_timeout: 90
+postgresql_stop_timeout: 30
+
+# Sequential start delay between nodes (seconds)
+node_start_delay: 10
+
+# Previous topology (auto-detected or manually set)
+# previous_topology: ""
+
+# Cleanup flags
+cleanup_replication_artifacts: true
+cleanup_etcd_data: true
+remove_data_directories: true

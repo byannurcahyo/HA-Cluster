@@ -1,0 +1,102 @@
+---
+# TCExam application
+tcexam_repo_url: "https://github.com/tecnickcom/tcexam.git"
+tcexam_version: "main"
+tcexam_git_update: true
+tcexam_git_force: true
+tcexam_web_root: "/var/www/tcexam"
+
+# PHP
+tcexam_php_version: "8.2"
+tcexam_php_extensions:
+  - "php{{ tcexam_php_version }}-pgsql"
+  - "php{{ tcexam_php_version }}-gd"
+  - "php{{ tcexam_php_version }}-imagick"
+  - "php{{ tcexam_php_version }}-curl"
+  - "php{{ tcexam_php_version }}-mbstring"
+  - "php{{ tcexam_php_version }}-xml"
+  - "php{{ tcexam_php_version }}-intl"
+  - "php{{ tcexam_php_version }}-zip"
+  - "php{{ tcexam_php_version }}-opcache"
+  - "php{{ tcexam_php_version }}-redis"
+
+# Web server (Nginx + PHP-FPM)
+tcexam_web_user: "www-data"
+tcexam_web_group: "www-data"
+tcexam_server_name: "core.{{ domain }}"
+tcexam_server_alias: ""
+tcexam_http_port: 80
+tcexam_url_scheme: "http"
+tcexam_path_prefix: "/"
+tcexam_grafana_proxy_path: "/grafana/"
+tcexam_prometheus_proxy_path: "/prometheus/"
+tcexam_haproxy_proxy_path: "/haproxy/"
+
+# Testing security profile
+tcexam_security_mode: "none"
+tcexam_bruteforce_delay_ratio: "{{ 0 if tcexam_security_mode == 'none' else 2 }}"
+tcexam_check_session_fingerprint: "{{ false if tcexam_security_mode == 'none' else true }}"
+tcexam_disable_csrf_check: "{{ tcexam_security_mode == 'none' }}"
+# bcrypt cost: PASSWORD_DEFAULT=10 (~67ms/op) saturates 120 workers at 1000 VUs.
+# cost=4 (~1ms/op) allows full throughput in the load-test security profile.
+# Only applied when tcexam_security_mode == 'none'.
+tcexam_bcrypt_cost: "{{ 4 if tcexam_security_mode == 'none' else 10 }}"
+
+# Database connection (via HAProxy by default; override for direct PG connection)
+tcexam_db_type: "POSTGRESQL"
+tcexam_db_host: "43.156.180.191"
+tcexam_db_port: "5432"
+tcexam_db_name: "tcexam"
+tcexam_db_user: "tcexam"
+# tcexam_db_password: set in vault
+tcexam_db_table_prefix: "tce_"
+haproxy_write_port: 5000
+
+# Apache MPM prefork tuning (DEPRECATED — kept for reference)
+# tcexam_mpm_start_servers: 50
+# tcexam_mpm_min_spare_servers: 25
+# tcexam_mpm_max_spare_servers: 75
+# tcexam_mpm_max_request_workers: 512
+# tcexam_mpm_server_limit: 512
+# tcexam_mpm_max_connections_per_child: 10000
+
+# Nginx tuning
+tcexam_nginx_worker_connections: 4096
+
+# Redis session store
+# Eliminates PHP file-session locking — the primary cause of login timeouts
+# under high concurrency (file sessions hold an exclusive lock for the full
+# request duration; Redis sessions are non-blocking).
+tcexam_redis_host: "127.0.0.1"
+tcexam_redis_port: 6379
+
+# PHP-FPM pool tuning
+# Core node: 2 CPUs, 3.8GB RAM, vm.overcommit_memory=1 (heuristic), no swap.
+# pm=dynamic spawns workers on demand, keeping idle RSS low.
+#
+# Worker count rationale: this workload is DB-I/O-bound (~90% wait on PG).
+# Each PHP-FPM worker consumes ~30 MB RSS. With 64 workers: ~1.9 GB RSS,
+# leaving ~1.8 GB for OS, Nginx, Redis, and shared page cache.
+# 96 workers consumed 2.9 GB RSS → memory pressure + CPU thrashing.
+# 48 workers tested → read_latency p(95)=2.69s (queuing at 300 VUs).
+# 64 workers balances concurrency capacity vs memory pressure.
+# At 1000 VUs in the real test, workers scale up dynamically without
+# pre-forking all 64 at startup (saving ~0.5 GB idle RSS during ramp).
+# listen.backlog=4096 ensures nginx does not drop connections when all
+# workers are momentarily busy (queues in kernel socket buffer instead).
+tcexam_fpm_pm: "static"
+tcexam_fpm_max_children: 64
+tcexam_fpm_start_servers: 16
+tcexam_fpm_min_spare_servers: 8
+tcexam_fpm_max_spare_servers: 32
+tcexam_fpm_max_requests: 10000
+tcexam_fpm_listen_backlog: 4096
+
+# PHP performance tuning
+tcexam_php_memory_limit: "256M"
+tcexam_php_max_execution_time: 60
+tcexam_php_max_input_time: 60
+tcexam_php_opcache_enable: 1
+tcexam_php_opcache_memory: 256
+tcexam_php_opcache_max_files: 10000
+tcexam_php_opcache_validate_timestamps: 0

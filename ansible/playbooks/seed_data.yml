@@ -1,0 +1,46 @@
+---
+- name: Seed TCExam data
+  hosts: core
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  pre_tasks:
+    - name: Validate topology is defined
+      assert:
+        that:
+          - topology is defined
+        fail_msg: "The 'topology' variable must be defined. Pass it with: -e topology=<value>"
+
+    - name: Wait for database to be accessible via HAProxy
+      wait_for:
+        host: 127.0.0.1
+        port: "{{ haproxy_write_port | default(5000) }}"
+        state: started
+        timeout: 60
+      register: db_reachable
+
+    - name: Install PostgreSQL client tools on core
+      apt:
+        name: postgresql-client
+        state: present
+        update_cache: true
+
+    - name: Verify database connectivity
+      command: >
+        psql
+        -h 127.0.0.1
+        -p {{ haproxy_write_port | default(5000) }}
+        -U {{ postgresql_superuser | default('postgres') }}
+        -d postgres
+        -c "SELECT 1;"
+      environment:
+        PGPASSWORD: "{{ postgresql_superuser_password }}"
+      changed_when: false
+      retries: 5
+      delay: 3
+      register: db_connectivity
+      until: db_connectivity.rc == 0
+      no_log: true
+
+  roles:
+    - role: tcexam_seeder

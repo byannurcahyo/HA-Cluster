@@ -1,0 +1,81 @@
+groups:
+  - name: postgresql_alerts
+    rules:
+      - alert: PostgreSQLDown
+        expr: up{job="postgres_exporter"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL exporter down on {{ $labels.instance }}"
+          description: "postgres_exporter target {{ $labels.instance }} has been down for more than 1 minute."
+
+      - alert: HighReplicationLag
+        expr: pg_replication_lag_seconds > 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High replication lag on {{ $labels.instance }}"
+          description: "Replication lag on {{ $labels.instance }} is {{ $value }}s (threshold: 5s) for more than 2 minutes."
+
+      - alert: PatroniLeaderChanged
+        expr: changes(patroni_primary[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Patroni leader changed on {{ $labels.instance }}"
+          description: "Patroni primary role has changed in the last 5 minutes on {{ $labels.instance }}."
+
+  - name: infrastructure_alerts
+    rules:
+      - alert: NodeExporterDown
+        expr: up{job="node_exporter"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Node exporter down on {{ $labels.instance }}"
+          description: "node_exporter target {{ $labels.instance }} has been unreachable for more than 1 minute."
+
+      - alert: HAProxyBackendDown
+        expr: haproxy_backend_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "HAProxy backend down: {{ $labels.backend }}"
+          description: "HAProxy backend {{ $labels.backend }} on {{ $labels.instance }} is down."
+
+      - alert: HighErrorRate
+        expr: >
+          sum(rate(haproxy_frontend_http_responses_total{code=~"5.."}[5m]))
+          /
+          sum(rate(haproxy_frontend_http_responses_total[5m]))
+          > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High HTTP error rate"
+          description: "HTTP 5xx error rate is above 5% for more than 2 minutes (current: {{ $value | humanizePercentage }})."
+
+      - alert: HighCPUUsage
+        expr: >
+          100 - (avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU usage on {{ $labels.instance }}"
+          description: "CPU usage on {{ $labels.instance }} has been above 90% for more than 5 minutes (current: {{ $value }}%)."
+
+      - alert: DiskSpaceRunningLow
+        expr: >
+          (node_filesystem_avail_bytes{fstype!~"tmpfs|fuse.*"} / node_filesystem_size_bytes{fstype!~"tmpfs|fuse.*"}) * 100 < 10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Disk space running low on {{ $labels.instance }}"
+          description: "Disk space on {{ $labels.instance }} mountpoint {{ $labels.mountpoint }} is below 10% (current: {{ $value }}% free)."

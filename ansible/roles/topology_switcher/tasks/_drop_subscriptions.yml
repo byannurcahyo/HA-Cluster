@@ -1,0 +1,17 @@
+---
+# _drop_subscriptions.yml
+# Called per node from main.yml to drop each subscription individually.
+
+- name: "Drop subscriptions on {{ node_sub_result.item.name }}"
+  command: >
+    {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -U {{ postgresql_superuser }}
+    -c "ALTER SUBSCRIPTION {{ item }} DISABLE;
+        ALTER SUBSCRIPTION {{ item }} SET (slot_name = NONE);
+        DROP SUBSCRIPTION IF EXISTS {{ item }};"
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  delegate_to: "{{ node_sub_result.item.fqdn }}"
+  loop: "{{ node_sub_result.stdout_lines | default([]) }}"
+  loop_control:
+    label: "{{ item }}"
+  ignore_errors: true

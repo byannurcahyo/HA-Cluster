@@ -1,0 +1,32 @@
+---
+# =============================================================================
+# DB Nodes Group Variables
+# =============================================================================
+
+# --- PostgreSQL ---
+postgresql_listen_addresses: "0.0.0.0"
+postgresql_wal_level: >-
+  {{ 'logical' if topology in ['mm-ring', 'mm-triangle'] else 'replica' }}
+postgresql_max_wal_senders: 10
+postgresql_max_replication_slots: 10
+postgresql_wal_keep_size: "512MB"
+postgresql_max_worker_processes: 10
+postgresql_max_logical_replication_workers: 10
+postgresql_track_commit_timestamp: >-
+  {{ 'on' if topology in ['mm-ring', 'mm-triangle'] else 'off' }}
+
+# --- Patroni pg_hba rules ---
+patroni_pg_hba:
+  - "local all all trust"
+  - "host all all 0.0.0.0/0 md5"
+  - "host replication {{ patroni_replication_user }} 0.0.0.0/0 md5"
+
+# --- Firewall ports for DB nodes ---
+db_node_firewall_ports:
+  - { port: "{{ postgresql_port }}", proto: "tcp", comment: "PostgreSQL" }
+  - { port: "{{ patroni_rest_port }}", proto: "tcp", comment: "Patroni REST API" }
+  - { port: "{{ etcd_client_port }}", proto: "tcp", comment: "etcd client" }
+  - { port: "{{ etcd_peer_port }}", proto: "tcp", comment: "etcd peer" }
+  - { port: "{{ node_exporter_port }}", proto: "tcp", comment: "Node Exporter" }
+  - { port: "{{ postgres_exporter_port }}", proto: "tcp", comment: "Postgres Exporter" }
+  - { port: 22, proto: "tcp", comment: "SSH" }

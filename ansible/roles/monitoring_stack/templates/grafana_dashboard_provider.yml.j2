@@ -1,0 +1,12 @@
+# Grafana dashboard provisioning — managed by Ansible
+apiVersion: 1
+providers:
+  - name: 'default'
+    orgId: 1
+    folder: 'PostgreSQL Cluster'
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: {{ grafana_dashboards_dir }}
+      foldersFromFilesStructure: false

@@ -1,0 +1,25 @@
+[Unit]
+Description=Prometheus PostgreSQL Exporter
+Documentation=https://github.com/prometheus-community/postgres_exporter
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=postgres_exporter
+Group=postgres_exporter
+EnvironmentFile=/etc/postgres_exporter/postgres_exporter.env
+ExecStart=/usr/local/bin/postgres_exporter \
+    --web.listen-address=:{{ postgres_exporter_port }} \
+    --extend.query-path=/etc/postgres_exporter/queries.yaml
+Restart=on-failure
+RestartSec=5
+SyslogIdentifier=postgres_exporter
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

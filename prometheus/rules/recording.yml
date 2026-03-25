@@ -1,0 +1,16 @@
+groups:
+  - name: postgresql_recording_rules
+    rules:
+      - record: job:postgresql:replication_lag_seconds
+        expr: avg by(instance) (pg_replication_lag_seconds)
+
+  - name: node_recording_rules
+    rules:
+      - record: job:node:cpu_usage_percent
+        expr: >
+          100 - (avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)
+
+  - name: haproxy_recording_rules
+    rules:
+      - record: job:haproxy:request_rate
+        expr: sum by(backend) (rate(haproxy_backend_http_requests_total[5m]))

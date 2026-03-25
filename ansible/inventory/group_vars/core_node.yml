@@ -1,0 +1,44 @@
+---
+# =============================================================================
+# Core Node Group Variables
+# =============================================================================
+
+# --- HAProxy ---
+haproxy_maxconn: 4096
+haproxy_server_maxconn: 64
+haproxy_connect_timeout: 5000
+haproxy_client_timeout: 60000
+haproxy_server_timeout: 60000
+haproxy_queue_timeout: 5000
+haproxy_check_interval: 3000
+haproxy_check_fall: 3
+haproxy_check_rise: 2
+
+# --- Prometheus ---
+prometheus_scrape_interval: "15s"
+prometheus_evaluation_interval: "15s"
+prometheus_retention: "30d"
+prometheus_config_dir: "/etc/prometheus"
+prometheus_data_dir: "/var/lib/prometheus"
+
+# --- Grafana ---
+grafana_config_dir: "/etc/grafana"
+grafana_data_dir: "/var/lib/grafana"
+grafana_dashboards_dir: "/var/lib/grafana/dashboards"
+grafana_provisioning_dir: "/etc/grafana/provisioning"
+
+# --- TCExam ---
+tcexam_server_name: "core.{{ domain }}"
+
+# --- Firewall ports for core node ---
+core_firewall_ports:
+  - { port: "{{ haproxy_write_port }}", proto: "tcp", comment: "HAProxy PostgreSQL R/W" }
+  - { port: "{{ haproxy_read_port }}", proto: "tcp", comment: "HAProxy PostgreSQL R/O" }
+  - { port: "{{ haproxy_stats_port }}", proto: "tcp", comment: "HAProxy Stats" }
+  - { port: "{{ prometheus_port }}", proto: "tcp", comment: "Prometheus" }
+  - { port: "{{ grafana_port }}", proto: "tcp", comment: "Grafana" }
+  - { port: "{{ node_exporter_port }}", proto: "tcp", comment: "Node Exporter" }
+  - { port: "{{ haproxy_exporter_port }}", proto: "tcp", comment: "HAProxy Exporter" }
+  - { port: 80, proto: "tcp", comment: "HTTP" }
+  - { port: 443, proto: "tcp", comment: "HTTPS" }
+  - { port: 22, proto: "tcp", comment: "SSH" }

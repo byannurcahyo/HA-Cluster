@@ -1,0 +1,24 @@
+---
+# =============================================================================
+# Monitoring Node Group Variables
+# =============================================================================
+
+# --- Prometheus ---
+# Override external URL to point to monitoring VM (not core)
+prometheus_external_url: "http://monitoring.{{ domain }}/prometheus/"
+prometheus_route_prefix: "/prometheus/"
+
+# --- Grafana ---
+# Grafana serves at root '/' on the monitoring VM (Nginx proxies at root)
+grafana_domain: "monitoring.{{ domain }}"
+grafana_subpath: "/"
+grafana_root_url: "http://monitoring.{{ domain }}/"
+grafana_serve_from_sub_path: false
+grafana_default_home_dashboard: "{{ grafana_dashboards_dir }}/cluster_overview.json"
+
+# --- Firewall ports for monitoring node ---
+monitoring_firewall_ports:
+  - { port: 22,   proto: "tcp", comment: "SSH" }
+  - { port: 80,   proto: "tcp", comment: "HTTP (Nginx reverse proxy)" }
+  - { port: 443,  proto: "tcp", comment: "HTTPS (future)" }
+  - { port: 9091, proto: "tcp", comment: "Pushgateway (metrics push)" }

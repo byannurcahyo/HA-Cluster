@@ -1,0 +1,14 @@
+# Grafana datasource provisioning — managed by Ansible
+apiVersion: 1
+deleteDatasources:
+  - name: Prometheus
+    orgId: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    orgId: 1
+    type: prometheus
+    access: proxy
+    url: http://localhost:{{ prometheus_port }}{{ prometheus_route_prefix | regex_replace('/$', '') }}
+    isDefault: true
+    editable: false

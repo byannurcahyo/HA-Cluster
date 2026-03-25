@@ -1,0 +1,13 @@
+127.0.0.1   localhost
+::1         localhost ip6-localhost ip6-loopback
+
+# Cluster nodes
+{% for node in db_node_list %}
+{{ hostvars[node.name].node_ip | default(node.ip) }}  {{ node.fqdn }}  {{ node.name }}
+{% endfor %}
+
+# Core node
+{{ hostvars['core'].node_ip | default('43.134.122.32') }}  core.{{ domain }}  core
+
+# Monitoring node
+{{ hostvars['monitoring'].node_ip | default('165.22.55.50') }}  monitoring.{{ domain }}  monitoring

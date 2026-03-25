@@ -1,0 +1,11 @@
+---
+# reset_topology.yml
+#
+# Full teardown and re-deploy: switch topology then seed data.
+# Usage: ansible-playbook playbooks/reset_topology.yml -e topology=master_slave_streaming
+
+- name: "Phase 1: Switch cluster to target topology"
+  import_playbook: switch_topology.yml
+
+- name: "Phase 2: Seed TCExam data for new topology"
+  import_playbook: seed_data.yml

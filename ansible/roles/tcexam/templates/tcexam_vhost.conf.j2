@@ -1,0 +1,56 @@
+# TCExam Apache vhost — managed by Ansible
+<VirtualHost *:{{ tcexam_http_port }}>
+    ServerName {{ tcexam_server_name }}
+{% if tcexam_server_alias %}
+    ServerAlias {{ tcexam_server_alias }}
+{% endif %}
+
+    DocumentRoot {{ tcexam_web_root }}
+
+    # Reverse proxy for observability endpoints over port 80
+    ProxyPreserveHost On
+    ProxyRequests Off
+    RequestHeader set X-Forwarded-Proto "{{ tcexam_url_scheme }}"
+    RequestHeader set X-Forwarded-Port "{{ tcexam_http_port }}"
+
+    RedirectMatch 301 ^{{ tcexam_grafana_proxy_path[:-1] }}$ {{ tcexam_grafana_proxy_path }}
+    RedirectMatch 301 ^{{ tcexam_prometheus_proxy_path[:-1] }}$ {{ tcexam_prometheus_proxy_path }}
+    RedirectMatch 301 ^{{ tcexam_haproxy_proxy_path[:-1] }}$ {{ tcexam_haproxy_proxy_path }}
+
+    ProxyPass {{ tcexam_grafana_proxy_path }}api/live/ ws://127.0.0.1:3000{{ tcexam_grafana_proxy_path }}api/live/
+    ProxyPassReverse {{ tcexam_grafana_proxy_path }}api/live/ ws://127.0.0.1:3000{{ tcexam_grafana_proxy_path }}api/live/
+
+    ProxyPass {{ tcexam_grafana_proxy_path }} http://127.0.0.1:3000{{ tcexam_grafana_proxy_path }}
+    ProxyPassReverse {{ tcexam_grafana_proxy_path }} http://127.0.0.1:3000{{ tcexam_grafana_proxy_path }}
+
+    ProxyPass {{ tcexam_prometheus_proxy_path }} http://127.0.0.1:9090{{ tcexam_prometheus_proxy_path }}
+    ProxyPassReverse {{ tcexam_prometheus_proxy_path }} http://127.0.0.1:9090{{ tcexam_prometheus_proxy_path }}
+
+    ProxyPass {{ tcexam_haproxy_proxy_path }} http://127.0.0.1:7000/
+    ProxyPassReverse {{ tcexam_haproxy_proxy_path }} http://127.0.0.1:7000/
+
+    <Directory {{ tcexam_web_root }}>
+        Options -Indexes +FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    # Logging
+    ErrorLog ${APACHE_LOG_DIR}/tcexam_error.log
+    CustomLog ${APACHE_LOG_DIR}/tcexam_access.log combined
+
+    # Security headers
+    Header set X-Content-Type-Options "nosniff"
+    Header set X-Frame-Options "SAMEORIGIN"
+    Header set X-XSS-Protection "1; mode=block"
+
+    # PHP settings
+    <FilesMatch \.php$>
+        SetHandler application/x-httpd-php
+    </FilesMatch>
+
+    # Deny access to sensitive directories
+    <DirectoryMatch "/(\.git|config)/">
+        Require all denied
+    </DirectoryMatch>
+</VirtualHost>

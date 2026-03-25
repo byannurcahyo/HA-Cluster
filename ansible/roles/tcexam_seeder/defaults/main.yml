@@ -1,0 +1,36 @@
+---
+# tcexam_seeder defaults
+
+# TCExam database settings
+tcexam_db_name: tcexam
+tcexam_db_user: tcexam
+tcexam_db_password: "{{ vault_tcexam_db_password | default('changeme') }}"
+tcexam_db_host: 127.0.0.1
+
+# HAProxy write port (used by seeder to connect)
+haproxy_write_port: 5000
+
+# PostgreSQL superuser for DB/user creation
+postgresql_superuser: postgres
+postgresql_bin_dir: /usr/lib/postgresql/16/bin
+postgresql_port: 5432
+
+# Seeder settings
+seeder_install_dir: /opt/tcexam-seeder
+seeder_src_dir: "{{ playbook_dir }}/../../scripts/seeder"
+seeder_venv_dir: "{{ seeder_install_dir }}/venv"
+seeder_script: seed.py
+seeder_requirements: requirements.txt
+
+# Migration settings
+tcexam_install_sql_dir: "/var/www/tcexam/install"
+run_migrations: true
+
+# Current topology (passed in from playbook)
+# topology: "master_slave_streaming"
+
+# Python packages
+python_packages:
+  - python3
+  - python3-pip
+  - python3-venv

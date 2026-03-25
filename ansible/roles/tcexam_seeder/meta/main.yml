@@ -1,0 +1,22 @@
+---
+galaxy_info:
+  role_name: tcexam_seeder
+  author: accioxt
+  description: Seed TCExam database with test data via Python seeder scripts
+  license: MIT
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+    - name: Debian
+      versions:
+        - bookworm
+  galaxy_tags:
+    - postgresql
+    - tcexam
+    - seeder
+    - testing
+
+dependencies: []

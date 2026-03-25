@@ -1,0 +1,166 @@
+---
+# =============================================================================
+# Playbook: verify_cluster.yml — Health Check All Cluster Components
+# =============================================================================
+# Usage:
+#   ansible-playbook playbooks/verify_cluster.yml -e "topology=ms-ring" --vault-password-file .vault-password
+
+- name: Verify cluster health
+  hosts: db_nodes
+  become: true
+  gather_facts: true
+  vars_files:
+    - ../vault/secrets.yml
+  tasks:
+    - name: Check etcd cluster health
+      ansible.builtin.shell: >
+        ETCDCTL_API=3 /usr/local/bin/etcdctl
+        --endpoints=http://{{ ansible_host }}:{{ etcd_client_port }}
+        endpoint health --write-out=json
+      register: etcd_health
+      changed_when: false
+      tags: [verify, etcd]
+
+    - name: Display etcd health
+      ansible.builtin.debug:
+        msg: "etcd on {{ inventory_hostname }}: {{ etcd_health.stdout }}"
+      tags: [verify, etcd]
+
+    - name: Check Patroni REST API status
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:{{ patroni_rest_port }}/patroni"
+        method: GET
+        return_content: true
+        status_code: [200]
+      register: patroni_status
+      tags: [verify, patroni]
+
+    - name: Display Patroni status
+      ansible.builtin.debug:
+        msg: >
+          Patroni {{ inventory_hostname }}:
+          role={{ (patroni_status.json).role }},
+          state={{ (patroni_status.json).state }},
+          scope={{ (patroni_status.json).patroni.scope }}
+      tags: [verify, patroni]
+
+    - name: Check if node is primary
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:{{ patroni_rest_port }}/primary"
+        method: GET
+        status_code: [200, 503]
+      register: primary_check
+      tags: [verify, patroni]
+
+    - name: Display primary status
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} is {{ 'PRIMARY' if primary_check.status == 200 else 'REPLICA' }}"
+      tags: [verify, patroni]
+
+    - name: Check PostgreSQL connectivity
+      become_user: postgres
+      ansible.builtin.shell: >
+        {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -c "SELECT version();" -t
+      register: pg_version
+      changed_when: false
+      tags: [verify, postgresql]
+
+    - name: Display PostgreSQL version
+      ansible.builtin.debug:
+        msg: "PostgreSQL on {{ inventory_hostname }}: {{ pg_version.stdout | trim }}"
+      tags: [verify, postgresql]
+
+    # Streaming replication checks (MS topologies)
+    - name: Check streaming replication status
+      become_user: postgres
+      ansible.builtin.shell: >
+        {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -c
+        "SELECT client_addr, application_name, state, sync_state,
+         pg_wal_lsn_diff(sent_lsn, replay_lsn) AS replay_lag_bytes
+         FROM pg_stat_replication;" -t
+      register: repl_status
+      changed_when: false
+      when:
+        - topology in ['ms-ring', 'ms-triangle']
+        - primary_check.status == 200
+      tags: [verify, replication]
+
+    - name: Display replication status
+      ansible.builtin.debug:
+        msg: "Replication from {{ inventory_hostname }}: {{ repl_status.stdout | default('N/A') }}"
+      when:
+        - topology in ['ms-ring', 'ms-triangle']
+        - primary_check.status == 200
+      tags: [verify, replication]
+
+    # Replication lag check (replicas only, MS topologies)
+    - name: Check replication lag on replica
+      become_user: postgres
+      ansible.builtin.shell: >
+        {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -c
+        "SELECT CASE WHEN pg_last_wal_receive_lsn() IS NOT NULL
+                THEN EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))
+                ELSE NULL END AS lag_seconds;" -t
+      register: replica_lag
+      changed_when: false
+      when:
+        - topology in ['ms-ring', 'ms-triangle']
+        - primary_check.status == 503
+      tags: [verify, replication]
+
+    - name: Display replication lag
+      ansible.builtin.debug:
+        msg: "Replication lag on {{ inventory_hostname }}: {{ replica_lag.stdout | default('N/A') | trim }} seconds"
+      when:
+        - topology in ['ms-ring', 'ms-triangle']
+        - primary_check.status == 503
+      tags: [verify, replication]
+
+    # Logical replication checks (MM topologies)
+    - name: Check logical subscription status
+      become_user: postgres
+      ansible.builtin.shell: >
+        {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -c
+        "SELECT subname, pid, received_lsn, latest_end_lsn, last_msg_send_time
+         FROM pg_stat_subscription WHERE subname IS NOT NULL;" -t
+      register: sub_status
+      changed_when: false
+      when: topology in ['mm-ring', 'mm-triangle']
+      tags: [verify, replication]
+
+    - name: Display logical subscription status
+      ansible.builtin.debug:
+        msg: "Subscriptions on {{ inventory_hostname }}: {{ sub_status.stdout | default('N/A') }}"
+      when: topology in ['mm-ring', 'mm-triangle']
+      tags: [verify, replication]
+
+    - name: Check logical publication status
+      become_user: postgres
+      ansible.builtin.shell: >
+        {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -c
+        "SELECT pubname, puballtables FROM pg_publication;" -t
+      register: pub_status
+      changed_when: false
+      when: topology in ['mm-ring', 'mm-triangle']
+      tags: [verify, replication]
+
+    - name: Display logical publication status
+      ansible.builtin.debug:
+        msg: "Publications on {{ inventory_hostname }}: {{ pub_status.stdout | default('N/A') }}"
+      when: topology in ['mm-ring', 'mm-triangle']
+      tags: [verify, replication]
+
+- name: Cluster summary
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Display cluster summary
+      ansible.builtin.debug:
+        msg:
+          - "============================================"
+          - "  Cluster Verification Complete"
+          - "  Topology: {{ topology }}"
+          - "  DB Nodes: {{ groups['db_nodes'] | join(', ') }}"
+          - "============================================"
+      tags: [verify]

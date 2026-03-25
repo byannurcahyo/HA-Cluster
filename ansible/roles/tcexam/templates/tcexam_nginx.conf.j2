@@ -1,0 +1,94 @@
+# TCExam Nginx vhost — managed by Ansible
+upstream php-fpm {
+    server unix:/run/php/php{{ tcexam_php_version }}-fpm.sock;
+}
+
+server {
+    listen {{ tcexam_http_port }} default_server;
+    server_name {{ tcexam_server_name }}{% if tcexam_server_alias %} {{ tcexam_server_alias }}{% endif %};
+
+    root {{ tcexam_web_root }};
+    index index.php index.html;
+
+    # Security headers
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-XSS-Protection "1; mode=block" always;
+
+    # Deny access to sensitive directories
+    location ~ /\.(git|svn) {
+        deny all;
+        return 404;
+    }
+    location ~ /config/ {
+        deny all;
+        return 404;
+    }
+
+    # Reverse proxy: Grafana
+    # ^~ stops nginx checking the static-file regex location for .js/.css
+    location ^~ {{ tcexam_grafana_proxy_path }} {
+        proxy_pass http://127.0.0.1:3000{{ tcexam_grafana_proxy_path }};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto {{ tcexam_url_scheme }};
+        proxy_set_header X-Forwarded-Port {{ tcexam_http_port }};
+
+        # WebSocket support for Grafana Live
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+    }
+
+    # Reverse proxy: Prometheus
+    # ^~ stops nginx checking the static-file regex location for .js/.css
+    location ^~ {{ tcexam_prometheus_proxy_path }} {
+        proxy_pass http://127.0.0.1:9090{{ tcexam_prometheus_proxy_path }};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto {{ tcexam_url_scheme }};
+    }
+
+    # Reverse proxy: HAProxy stats
+    location {{ tcexam_haproxy_proxy_path }} {
+        proxy_pass http://127.0.0.1:7000/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto {{ tcexam_url_scheme }};
+    }
+
+    # Serve static files directly
+    location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
+        expires 7d;
+        access_log off;
+        try_files $uri =404;
+    }
+
+    # PHP handling via FPM
+    location ~ \.php$ {
+        try_files $uri =404;
+        fastcgi_split_path_info ^(.+\.php)(/.+)$;
+        fastcgi_pass php-fpm;
+        fastcgi_index index.php;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+        fastcgi_read_timeout {{ tcexam_php_max_execution_time }}s;
+        fastcgi_send_timeout {{ tcexam_php_max_execution_time }}s;
+        fastcgi_buffering on;
+        fastcgi_buffer_size 16k;
+        fastcgi_buffers 16 16k;
+    }
+
+    # Default location
+    location / {
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+
+    # Logging
+    access_log /var/log/nginx/tcexam_access.log;
+    error_log /var/log/nginx/tcexam_error.log;
+}
