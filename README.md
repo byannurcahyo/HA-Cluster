@@ -24,7 +24,7 @@
 
 ## 1. Gambaran Umum
 
-Project ini membandingkan performa failover (RTO/RPO) dan konsistensi data pada 4 topologi cluster PostgreSQL di bawah beban kerja identik menggunakan aplikasi **TCExam dengan data test dalam Bahasa Indonesia** (59 soal unik jaringan komputer SMK).
+Project ini membandingkan performa failover (RTO/RPO) dan konsistensi data pada 4 topologi cluster PostgreSQL di bawah beban kerja identik menggunakan aplikasi **TCExam** (59 soal jaringan komputer).
 
 | Topologi | Tipe Replikasi | Pola |
 |---|---|---|
@@ -32,6 +32,33 @@ Project ini membandingkan performa failover (RTO/RPO) dan konsistensi data pada 
 | **ms-triangle** | Streaming (WAL) | node1(P) -> node2(R) DAN node1(P) -> node3(R) — langsung |
 | **mm-ring** | Logical | node1 -> node2 -> node3 -> node1 — sirkular |
 | **mm-triangle** | Logical | node1 <-> node2 <-> node3 — full bidirectional |
+
+---
+
+## Quick Command Reference
+
+**Seringkali digunakan:**
+
+```bash
+# 1. Smoke test (quick sanity check) — jalankan PERTAMA
+make test TOPOLOGY=ms-ring SCENARIO=smoke
+
+# 2. Lihat status cluster
+make status
+
+# 3. Run baseline test (performa normal)
+make test TOPOLOGY=ms-ring SCENARIO=baseline
+
+# 4. Ganti topologi
+make switch TOPOLOGY=ms-triangle
+
+# 5. Reset topologi (rebuild dari scratch)
+make reset TOPOLOGY=ms-ring
+
+# 6. Lihat semua command
+make help
+```
+
 ---
 
 ## 2. Infrastruktur
@@ -113,7 +140,7 @@ Pastikan semua FQDN dapat di-resolve. Jika tidak menggunakan DNS, tambahkan di
 ### 4.1 Clone Repository
 
 ```bash
-git clone <repository-url> HA-Cluster
+git clone https://github.com/byannurcahyo/HA-Cluster
 cd HA-Cluster
 ```
 
@@ -369,7 +396,78 @@ psql -h core.byannurcahyo.my.id -p 5000 -U postgres -c "SELECT version();"
 > **Penting**: K6 dijalankan dari **mesin lokal**, bukan dari server.
 > Pastikan K6 sudah terinstall (`k6 version`).
 
-### 7.1 Scenario 1 — Baseline (Beban Normal)
+### 7.0 Tabel Perbandingan Semua Scenarios
+
+| Scenario | VUs | Durasi | Tujuan | Kapan Gunakan |
+|----------|-----|--------|--------|---------------|
+| **Smoke** | 0→100→0 | ~3 min | Sanity check quick end-to-end | Sebelum baseline/stress test |
+| **Baseline** | 0→1000→0 | ~45 min | Performa normal & baseline metrics | Production load testing |
+| **Stress** | 0→2000→0 | ~65 min | Breaking point & degradation | Kapasitas planning |
+| **Failover** | 0→1000→0 | ~45 min | RTO/RPO saat primary failure | Disaster recovery validation |
+
+**Penjelasan detail:**
+
+#### Smoke Test (Recommended untuk start)
+- **Purpose**: Quick sanity check sebelum test yang lebih berat
+- **Duration**: 3 menit (30s ramp up + 2m sustained + 30s ramp down)
+- **Load**: 100 VU
+- **Workload**: 100% read-heavy (fetch questions)
+- **Thresholds**: 
+  - Error rate < 5%
+  - Response time p95 < 3s
+- **Use case**: Verifikasi cluster, aplikasi, network setup bekerja sebelum menjalankan baseline/stress
+
+#### Baseline Test
+- **Purpose**: Mendapatkan metrics performa normal (throughput, latency, error rate) untuk comparison
+- **Duration**: 45 menit total
+- **Load**: Ramp up 10 min (0→1000 VU) + Sustained 30 min (1000 VU) + Ramp down 5 min (1000→0 VU)
+- **Workload**: 70% read (fetch soal), 30% write (submit jawaban)
+- **Thresholds**:
+  - Error rate < 0.5%
+  - Response time p95 < 1000ms
+
+#### Stress Test (Advanced)
+- **Purpose**: Menemukan breaking point dengan load progresif
+- **Duration**: ~65 menit
+- **Load progression**: 
+  - 500 VU (15m) → 1000 VU (15m) → 1500 VU (15m) → 2000 VU (15m) + ramp down
+- **Workload**: Mixed (60% read, 40% write)
+- **Special**: Auto-abort jika error rate > 5% atau latency p95 > 5000ms untuk 30+ detik
+- **Use case**: Capacity planning, identify resource limits
+
+#### Failover Test (RTO/RPO)
+- **Purpose**: Mengukur Recovery Time Objective (RTO) saat primary node failure
+- **Duration**: ~45 menit
+- **Load**: 1000 VU continuous
+- **Inject failure**: Manual pada t=20 menit (primary node stop/network partition)
+- **Metrics tracked**:
+  - First error timestamp
+  - First recovery timestamp  
+  - RTO = recovery_time - failure_time (target < 30s)
+- **Use case**: Disaster recovery SLA validation
+
+---
+
+### 7.1 Menjalankan Smoke Test (Recommended Start Here)
+
+**Jalankan quick sanity check sebelum test yang lebih berat:**
+
+```bash
+make test TOPOLOGY=ms-ring SCENARIO=smoke
+```
+
+Atau jalankan langsung:
+
+```bash
+cd k6
+./run.sh --topology ms-ring --scenario smoke
+```
+
+**Output**: Akan berjalan selama ~3 menit dan output ke `docs/results/smoke/ms-ring_<timestamp>.json`
+
+---
+
+### 7.2 Scenario 1 — Baseline (Beban Normal)
 
 Menguji performa cluster di bawah beban 1000 virtual users selama 45 menit.
 
@@ -394,7 +492,7 @@ cd k6
 - Response time p95 < 1000ms
 - Error rate < 0.5%
 
-### 7.2 Scenario 2 — Failover Under Load
+### 7.3 Scenario 2 — Failover Under Load
 
 Menguji failover dengan beban 1000 VUs. Failure di-inject secara manual pada t=20 menit.
 
@@ -419,7 +517,7 @@ K6 akan mengukur:
 - Timestamp request sukses pertama setelah recovery
 - RTO = recovery_time - failure_time
 
-### 7.3 Scenario 3 — Stress Test (Beban Progresif)
+### 7.4 Scenario 3 — Stress Test (Beban Progresif)
 
 Meningkatkan beban secara bertahap untuk menemukan breaking point.
 
@@ -431,7 +529,7 @@ make test TOPOLOGY=ms-ring SCENARIO=stress
 - 500 VUs (15 menit) -> 1000 VUs (15 menit) -> 1500 VUs (15 menit) -> 2000 VUs (15 menit)
 - Auto-stop jika error rate > 5% ATAU latency p95 > 5000ms
 
-### 7.4 Output Hasil Test
+### 7.5 Output Hasil Test
 
 Hasil test disimpan otomatis di:
 
@@ -439,7 +537,7 @@ Hasil test disimpan otomatis di:
 docs/results/<scenario>/<topology>_<timestamp>.json
 ```
 
-Contoh: `docs/results/baseline/ms-ring_20260315_143022.json`
+Contoh: `docs/results/smoke/ms-ring_20260329_112030.json`
 
 ---
 
