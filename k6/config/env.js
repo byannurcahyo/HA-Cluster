@@ -1,5 +1,6 @@
 // Environment configuration
-export const BASE_URL = __ENV.BASE_URL || 'http://core.byannurcahyo.my.id';
+// Default to HA Cluster node1 IP with Nginx HTTP port (80)
+export const BASE_URL = __ENV.BASE_URL || 'http://43.156.180.191';
 export const TOPOLOGY = __ENV.TOPOLOGY || 'ms-ring';
 export const SCENARIO = __ENV.SCENARIO || 'baseline';
 
