@@ -5,8 +5,8 @@
 # Usage:
 #   ansible-playbook playbooks/deploy_app.yml --vault-password-file .vault-password
 
-- name: Base system setup on node1 (DB leader)
-  hosts: node1
+- name: Base system setup on core node
+  hosts: core
   become: true
   vars_files:
     - ../vault/secrets.yml
@@ -14,8 +14,8 @@
     - common
   tags: [common]
 
-- name: Deploy HAProxy on node1 (DB leader)
-  hosts: node1
+- name: Deploy HAProxy on core node
+  hosts: core
   become: true
   vars_files:
     - ../vault/secrets.yml
@@ -23,8 +23,8 @@
     - loadbalancer
   tags: [haproxy]
 
-- name: Deploy TCExam application on node1 (DB leader)
-  hosts: node1
+- name: Deploy TCExam application
+  hosts: core
   become: true
   vars_files:
     - ../vault/secrets.yml

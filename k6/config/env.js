@@ -1,6 +1,6 @@
 // Environment configuration
-// Default to HA Cluster node1 IP with Nginx HTTP port (80)
-export const BASE_URL = __ENV.BASE_URL || 'http://43.156.180.191';
+// Default to core server (application + HAProxy for DB routing)
+export const BASE_URL = __ENV.BASE_URL || 'http://43.134.122.32';
 export const TOPOLOGY = __ENV.TOPOLOGY || 'ms-ring';
 export const SCENARIO = __ENV.SCENARIO || 'baseline';
 

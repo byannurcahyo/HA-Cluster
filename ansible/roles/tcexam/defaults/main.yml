@@ -44,8 +44,8 @@ tcexam_bcrypt_cost: "{{ 4 if tcexam_security_mode == 'none' else 10 }}"
 
 # Database connection (via HAProxy by default; override for direct PG connection)
 tcexam_db_type: "POSTGRESQL"
-tcexam_db_host: "43.156.180.191"
-tcexam_db_port: "5432"
+tcexam_db_host: "127.0.0.1"
+tcexam_db_port: "5000"
 tcexam_db_name: "tcexam"
 tcexam_db_user: "tcexam"
 # tcexam_db_password: set in vault
