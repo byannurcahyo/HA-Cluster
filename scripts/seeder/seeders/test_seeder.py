@@ -174,6 +174,8 @@ class TestSeeder(BaseSeeder):
                 testuser_test_id, testuser_user_id,
                 testuser_status, testuser_creation_time
             ) VALUES %s
+            ON CONFLICT (testuser_test_id, testuser_user_id, testuser_status)
+            DO NOTHING
         """
         user_data: list[tuple] = [
             (
