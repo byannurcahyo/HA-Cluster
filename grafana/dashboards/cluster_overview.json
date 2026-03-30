@@ -48,21 +48,6 @@
   },
   "panels": [
     {
-      "id": 999,
-      "title": "Current Topology",
-      "type": "text",
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 0
-      },
-      "options": {
-        "mode": "markdown",
-        "content": "**Topology: mm-triangle** (Multi-Master)"
-      }
-    },
-    {
       "id": 100,
       "title": "Cluster Status",
       "type": "row",
@@ -70,7 +55,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 2
+        "y": 0
       },
       "collapsed": false
     },
@@ -82,7 +67,7 @@
         "h": 4,
         "w": 5,
         "x": 0,
-        "y": 3
+        "y": 1
       },
       "datasource": {
         "type": "prometheus",
@@ -150,7 +135,7 @@
         "h": 4,
         "w": 5,
         "x": 5,
-        "y": 3
+        "y": 1
       },
       "datasource": {
         "type": "prometheus",
@@ -159,36 +144,38 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "patroni_primary{name=~\"$node\"} == 1",
-          "legendFormat": "{{name}} PRIMARY"
+          "expr": "patroni_primary{name=~\"$node\"} * 2 + patroni_replica{name=~\"$node\"}",
+          "instant": true,
+          "legendFormat": "{{instance}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "1": {
-                  "text": "ACTIVE",
-                  "color": "green"
-                }
-              }
-            }
-          ],
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
                 "color": "green",
                 "value": null
-              },
-              {
-                "color": "green",
-                "value": 1
               }
             ]
-          }
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "REPLICA | ACTIVE",
+                  "color": "green"
+                },
+                "2": {
+                  "text": "PRIMARY | ACTIVE",
+                  "color": "green"
+                }
+              }
+            }
+          ],
+          "unit": "none"
         },
         "overrides": []
       },
@@ -201,10 +188,11 @@
           "values": false
         },
         "orientation": "horizontal",
+        "textMode": "auto",
         "colorMode": "background",
-        "graphMode": "none",
-        "textMode": "auto"
-      }
+        "graphMode": "none"
+      },
+      "transformations": []
     },
     {
       "id": 3,
@@ -214,7 +202,7 @@
         "h": 4,
         "w": 5,
         "x": 10,
-        "y": 3
+        "y": 1
       },
       "datasource": {
         "type": "prometheus",
@@ -281,7 +269,7 @@
         "h": 4,
         "w": 5,
         "x": 15,
-        "y": 3
+        "y": 1
       },
       "datasource": {
         "type": "prometheus",
@@ -332,7 +320,7 @@
         "h": 4,
         "w": 4,
         "x": 20,
-        "y": 3
+        "y": 1
       },
       "datasource": {
         "type": "prometheus",
@@ -391,7 +379,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 7
+        "y": 5
       },
       "collapsed": false
     },
@@ -403,7 +391,7 @@
         "h": 7,
         "w": 14,
         "x": 0,
-        "y": 8
+        "y": 6
       },
       "datasource": {
         "type": "prometheus",
@@ -464,7 +452,7 @@
         "h": 7,
         "w": 10,
         "x": 14,
-        "y": 8
+        "y": 6
       },
       "datasource": {
         "type": "prometheus",
@@ -531,7 +519,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 15
+        "y": 13
       },
       "collapsed": false
     },
@@ -543,7 +531,7 @@
         "h": 7,
         "w": 12,
         "x": 0,
-        "y": 16
+        "y": 14
       },
       "datasource": {
         "type": "prometheus",
@@ -598,7 +586,7 @@
         "h": 7,
         "w": 12,
         "x": 12,
-        "y": 16
+        "y": 14
       },
       "datasource": {
         "type": "prometheus",
@@ -648,7 +636,7 @@
         "h": 7,
         "w": 8,
         "x": 0,
-        "y": 23
+        "y": 21
       },
       "datasource": {
         "type": "prometheus",
@@ -716,7 +704,7 @@
         "h": 7,
         "w": 8,
         "x": 8,
-        "y": 23
+        "y": 21
       },
       "datasource": {
         "type": "prometheus",
@@ -771,7 +759,7 @@
         "h": 7,
         "w": 8,
         "x": 16,
-        "y": 23
+        "y": 21
       },
       "datasource": {
         "type": "prometheus",
@@ -838,7 +826,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 30
+        "y": 28
       },
       "collapsed": false
     },
@@ -850,7 +838,7 @@
         "h": 7,
         "w": 12,
         "x": 0,
-        "y": 31
+        "y": 29
       },
       "datasource": {
         "type": "prometheus",
@@ -919,7 +907,7 @@
         "h": 7,
         "w": 12,
         "x": 12,
-        "y": 31
+        "y": 29
       },
       "datasource": {
         "type": "prometheus",
@@ -988,7 +976,7 @@
         "h": 7,
         "w": 12,
         "x": 0,
-        "y": 38
+        "y": 36
       },
       "datasource": {
         "type": "prometheus",
@@ -1043,7 +1031,7 @@
         "h": 7,
         "w": 12,
         "x": 12,
-        "y": 38
+        "y": 36
       },
       "datasource": {
         "type": "prometheus",
@@ -1098,7 +1086,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 45
+        "y": 43
       },
       "collapsed": false
     },
@@ -1110,7 +1098,7 @@
         "h": 7,
         "w": 8,
         "x": 0,
-        "y": 46
+        "y": 44
       },
       "datasource": {
         "type": "prometheus",
@@ -1165,7 +1153,7 @@
         "h": 7,
         "w": 8,
         "x": 8,
-        "y": 46
+        "y": 44
       },
       "datasource": {
         "type": "prometheus",
@@ -1220,7 +1208,7 @@
         "h": 7,
         "w": 8,
         "x": 16,
-        "y": 46
+        "y": 44
       },
       "datasource": {
         "type": "prometheus",
@@ -1287,7 +1275,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 53
+        "y": 51
       },
       "collapsed": false
     },
@@ -1299,7 +1287,7 @@
         "h": 7,
         "w": 12,
         "x": 0,
-        "y": 54
+        "y": 52
       },
       "datasource": {
         "type": "prometheus",
@@ -1354,7 +1342,7 @@
         "h": 7,
         "w": 12,
         "x": 12,
-        "y": 54
+        "y": 52
       },
       "datasource": {
         "type": "prometheus",

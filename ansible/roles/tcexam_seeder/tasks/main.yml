@@ -26,13 +26,25 @@
     mode: "0755"
 
 - name: Copy seeder scripts to core node
-  copy:
+  synchronize:
     src: "{{ seeder_src_dir }}/"
     dest: "{{ seeder_install_dir }}/"
+    rsync_opts:
+      - "--exclude=.venv"
+      - "--exclude=__pycache__"
+      - "--exclude=*.pyc"
+      - "--exclude=.git"
+      - "--exclude=*.log"
+    delete: false
+  register: seeder_files_copied
+
+- name: Set ownership and permissions for seeder directory
+  file:
+    path: "{{ seeder_install_dir }}"
     owner: root
     group: root
     mode: "0755"
-  register: seeder_files_copied
+    recurse: true
 
 # ------------------------------------------------------------------
 # Step 3: Install Python requirements in virtualenv
@@ -163,12 +175,16 @@
   no_log: true
 
 # ------------------------------------------------------------------
-# Step 6b: Performance indexes
+# Step 6b: Performance indexes (OPTIMIZATION for 1000 concurrent VUs)
 # ------------------------------------------------------------------
-# The default sessions table only has an index on cpsession_expiry.
-# Under high concurrency, session reads filter by BOTH cpsession_id
-# AND cpsession_expiry — a composite index covers both predicates and
-# avoids the extra heap fetch for the expiry filter.
+# The default TCExam schema lacks indices for high-concurrency workloads.
+# These indices optimize the critical queries:
+# - Login: filters on users table
+# - Session lookup: filters on tce_sessions
+# - Exam operations: filters on tce_tests and tce_tests_logs
+# - Answer submission: filters on tce_tests_logs_answers
+
+# Session composite index: covers ID + expiry predicates
 - name: Create composite index on tce_sessions for high-concurrency reads
   command: >
     psql
@@ -178,6 +194,47 @@
     -d {{ tcexam_db_name }}
     -c "CREATE INDEX IF NOT EXISTS idx_tce_sessions_id_expiry
         ON tce_sessions (cpsession_id, cpsession_expiry);"
+  environment:
+    PGPASSWORD: "{{ postgresql_superuser_password }}"
+  changed_when: false
+  no_log: true
+
+# Users table index: critical for login performance (1000 VUs authenticate concurrently)
+# Note: tce_users already has unique index on user_name via ak_user_name constraint
+# This is already sufficient for login lookups, so we skip creating a duplicate
+
+# Test logs index: fast retrieval of session test state
+# Note: ak_testuser_question UNIQUE CONSTRAINT already exists on (testlog_testuser_id, testlog_question_id)
+# This is already sufficient, so we skip creating a duplicate index
+
+# Test logs answers index: fast retrieval and insertion of answers
+- name: Create index on tce_tests_logs_answers for answer submission
+  command: >
+    psql
+    -h {{ tcexam_db_host }}
+    -p {{ haproxy_write_port }}
+    -U {{ postgresql_superuser }}
+    -d {{ tcexam_db_name }}
+    -c "CREATE INDEX IF NOT EXISTS idx_tce_tests_logs_answers_testlog
+        ON tce_tests_logs_answers (logansw_testlog_id);"
+  environment:
+    PGPASSWORD: "{{ postgresql_superuser_password }}"
+  changed_when: false
+  no_log: true
+
+# Questions index: fast retrieval of test questions
+# Note: tce_questions already has PK on question_id; additional subject FK index may help
+# but answers FK is already indexed, so we focus on session index
+
+# VACUUM ANALYZE to update table statistics after indexing
+- name: Run VACUUM ANALYZE to update table statistics
+  command: >
+    psql
+    -h {{ tcexam_db_host }}
+    -p {{ haproxy_write_port }}
+    -U {{ postgresql_superuser }}
+    -d {{ tcexam_db_name }}
+    -c "VACUUM ANALYZE;"
   environment:
     PGPASSWORD: "{{ postgresql_superuser_password }}"
   changed_when: false

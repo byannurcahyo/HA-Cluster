@@ -34,12 +34,34 @@ class BaseSeeder(ABC):
         self.cursor.execute(f"TRUNCATE TABLE {table_name} RESTART IDENTITY CASCADE")
         self.conn.commit()
 
-    def execute_batch(self, query: str, data: list) -> None:
+    def execute_batch(self, query: str, data: list, chunk_size: int = 1000) -> int:
         """Batch-insert rows using ``psycopg2.extras.execute_values``.
+
+        Splits large inserts into chunks to avoid statement size limits
+        and to provide better error diagnostics.
 
         Args:
             query: An INSERT statement with a ``%s`` placeholder for VALUES.
             data: A list of tuples to insert.
+            chunk_size: Number of rows per batch (default: 1000).
+
+        Returns:
+            Total number of rows inserted.
         """
-        execute_values(self.cursor, query, data)
+        total_inserted = 0
+        
+        # Process data in chunks
+        for i in range(0, len(data), chunk_size):
+            chunk = data[i : i + chunk_size]
+            try:
+                execute_values(self.cursor, query, chunk)
+                total_inserted += len(chunk)
+            except Exception as e:
+                self.conn.rollback()
+                raise RuntimeError(
+                    f"Batch insert failed at chunk {i//chunk_size}: {e}\n"
+                    f"Sample data: {chunk[0] if chunk else 'empty'}"
+                ) from e
+        
         self.conn.commit()
+        return total_inserted

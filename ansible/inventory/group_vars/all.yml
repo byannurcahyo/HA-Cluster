@@ -44,9 +44,9 @@ postgresql_bin_dir: "/usr/lib/postgresql/{{ postgresql_version }}/bin"
 postgresql_config_dir: "/etc/postgresql/{{ postgresql_version }}/main"
 postgresql_superuser: "postgres"
 
-# Max connections di-set 500 karena load test pakai 100 VUs x 5 = 500 concurrent users
-# Tiap user bisa buka beberapa koneksi (untuk read + write), jadi perlu buffer.
-postgresql_max_connections: 500
+# Max connections di-set 1000 untuk baseline test dengan 1000 concurrent VUs
+# Baseline test menggunakan 1000 VUs, jadi perlu connection pool yang cukup
+postgresql_max_connections: 1000
 
 # --- Patroni (PostgreSQL HA Manager) ---
 # Patroni adalah tool yang membuat PostgreSQL jadi highly available.

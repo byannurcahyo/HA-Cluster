@@ -7,15 +7,15 @@
     name: "{{ patroni_service_name }}"
     state: started
     enabled: true
-  delegate_to: "{{ replica_node.fqdn }}"
+  delegate_to: "{{ replica_node.name }}"
 
 - name: "Wait for Patroni API on {{ replica_node.name }}"
   uri:
-    url: "http://{{ replica_node.fqdn }}:{{ patroni_rest_port }}/health"
+    url: "http://{{ replica_node.ip }}:{{ patroni_rest_port }}/health"
     method: GET
     status_code: [200]
   register: replica_health
   until: replica_health.status == 200
   retries: "{{ (patroni_start_timeout / 5) | int }}"
   delay: 5
-  delegate_to: "{{ replica_node.fqdn }}"
+  delegate_to: "{{ replica_node.name }}"

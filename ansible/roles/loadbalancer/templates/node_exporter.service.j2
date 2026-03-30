@@ -9,7 +9,8 @@ Type=simple
 User=node_exporter
 Group=node_exporter
 ExecStart=/usr/local/bin/node_exporter \
-    --web.listen-address=:{{ node_exporter_port }}
+    --web.listen-address=:{{ node_exporter_port }} \
+    --collector.textfile.directory=/var/lib/node_exporter/textfile_collector
 Restart=on-failure
 RestartSec=5
 SyslogIdentifier=node_exporter
@@ -20,7 +21,7 @@ ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-ReadOnlyPaths=/
+ReadWritePaths=/var/lib/node_exporter
 PrivateTmp=yes
 
 [Install]

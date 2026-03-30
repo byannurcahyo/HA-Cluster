@@ -8,9 +8,22 @@ NODES=("node1" "node2" "node3")
 DOMAIN="byannurcahyo.my.id"
 PORT=8008
 
+# Get current topology from node_exporter metric endpoint
+TOPOLOGY=$(curl -s --connect-timeout 3 "http://node1.${DOMAIN}:9100/metrics" 2>/dev/null | \
+    grep '^cluster_topology_info' | \
+    sed -n 's/.*topology="\([^"]*\)".*/\1/p' | head -1)
+TOPO_TYPE=$(curl -s --connect-timeout 3 "http://node1.${DOMAIN}:9100/metrics" 2>/dev/null | \
+    grep '^cluster_topology_info' | \
+    sed -n 's/.*type="\([^"]*\)".*/\1/p' | head -1)
+
+# Default to unknown if empty
+TOPOLOGY=${TOPOLOGY:-unknown}
+TOPO_TYPE=${TOPO_TYPE:-unknown}
+
 echo "============================================="
 echo "  HA-Cluster Status Check"
 echo "  $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+echo "  Topology: ${TOPOLOGY} (${TOPO_TYPE})"
 echo "============================================="
 echo ""
 

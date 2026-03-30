@@ -186,5 +186,9 @@ class TestSeeder(BaseSeeder):
             )
             for u in test_users
         ]
-        self.execute_batch(user_query, user_data)
-        print(f"  [+] Pre-registered {len(user_data)} student-test combinations")
+        inserted = self.execute_batch(user_query, user_data)
+        if inserted != len(user_data):
+            print(
+                f"  [!] WARNING: Expected {len(user_data)} registrations but only {inserted} were inserted"
+            )
+        print(f"  [+] Pre-registered {inserted} student-test combinations")

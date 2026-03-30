@@ -99,6 +99,15 @@
   notify: Restart node_exporter
   tags: [loadbalancer, exporters, node_exporter]
 
+- name: "[node_exporter] Create textfile collector directory"
+  ansible.builtin.file:
+    path: /var/lib/node_exporter/textfile_collector
+    state: directory
+    owner: node_exporter
+    group: node_exporter
+    mode: "0755"
+  tags: [loadbalancer, exporters, node_exporter]
+
 - name: "[node_exporter] Template node_exporter systemd service"
   ansible.builtin.template:
     src: node_exporter.service.j2

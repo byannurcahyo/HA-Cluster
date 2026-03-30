@@ -1,0 +1,48 @@
+#!/bin/bash
+# {{ ansible_managed }}
+#
+# Script to update cluster topology metric for Prometheus node_exporter textfile collector
+# This script is called by topology_switcher role after a successful topology switch
+#
+# Usage: update_topology_metric.sh <topology>
+# Example: update_topology_metric.sh ms-ring
+
+set -euo pipefail
+
+TOPOLOGY="${1:-unknown}"
+TEXTFILE_DIR="/var/lib/node_exporter/textfile_collector"
+METRIC_FILE="${TEXTFILE_DIR}/cluster_topology.prom"
+
+# Determine topology type (master-slave or multi-master)
+case "${TOPOLOGY}" in
+  ms-ring|ms-triangle)
+    TOPO_TYPE="master-slave"
+    ;;
+  mm-ring|mm-triangle)
+    TOPO_TYPE="multi-master"
+    ;;
+  *)
+    TOPO_TYPE="unknown"
+    ;;
+esac
+
+# Create textfile directory if it doesn't exist
+mkdir -p "${TEXTFILE_DIR}"
+
+# Write metric to temporary file, then atomically move to final location
+TEMP_FILE=$(mktemp "${TEXTFILE_DIR}/.cluster_topology.prom.XXXXXX")
+
+cat > "${TEMP_FILE}" << EOF
+# HELP cluster_topology_info Current cluster topology configuration
+# TYPE cluster_topology_info gauge
+cluster_topology_info{topology="${TOPOLOGY}",type="${TOPO_TYPE}",cluster="pgcluster"} 1
+EOF
+
+# Atomic move to ensure node_exporter never reads a partial file
+mv "${TEMP_FILE}" "${METRIC_FILE}"
+
+# Set proper ownership
+chown node_exporter:node_exporter "${METRIC_FILE}"
+chmod 644 "${METRIC_FILE}"
+
+echo "Topology metric updated: ${TOPOLOGY} (${TOPO_TYPE})"

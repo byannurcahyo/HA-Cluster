@@ -8,7 +8,7 @@
     -c "DROP PUBLICATION IF EXISTS {{ item }};"
   become: true
   become_user: "{{ postgresql_superuser }}"
-  delegate_to: "{{ node_pub_result.item.fqdn }}"
+  delegate_to: "{{ node_pub_result.item.name }}"
   loop: "{{ node_pub_result.stdout_lines | default([]) }}"
   loop_control:
     label: "{{ item }}"

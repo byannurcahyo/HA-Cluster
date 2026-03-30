@@ -18,15 +18,15 @@ patroni_config_file: "{{ patroni_config_dir }}/patroni.yml"
 patroni_service_name: patroni
 
 # PostgreSQL settings
-postgresql_data_dir: /var/lib/postgresql/data
-postgresql_bin_dir: /usr/lib/postgresql/16/bin
+postgresql_data_dir: "/var/lib/postgresql/data"
+postgresql_bin_dir: "/usr/lib/postgresql/17/bin"
 postgresql_port: 5432
 postgresql_superuser: postgres
 
 # etcd settings
 etcd_client_port: 2379
 etcd_endpoints: "http://127.0.0.1:{{ etcd_client_port }}"
-etcdctl_bin: /usr/bin/etcdctl
+etcdctl_bin: /usr/local/bin/etcdctl
 
 # DB node list — override in inventory or group_vars
 # db_node_list:

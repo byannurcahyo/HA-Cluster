@@ -7,5 +7,28 @@
 - name: "Phase 1: Switch cluster to target topology"
   import_playbook: switch_topology.yml
 
-- name: "Phase 2: Seed TCExam data for new topology"
+- name: "Phase 2: Update HAProxy configuration for new topology"
+  hosts: core
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  pre_tasks:
+    - name: Validate topology is defined
+      assert:
+        that:
+          - topology is defined
+        fail_msg: "The 'topology' variable must be defined. Pass it with: -e topology=<value>"
+  roles:
+    - role: loadbalancer
+      tags: [haproxy]
+  post_tasks:
+    - name: Wait for HAProxy to be ready
+      wait_for:
+        host: 127.0.0.1
+        port: "{{ haproxy_write_port | default(5000) }}"
+        state: started
+        timeout: 30
+      register: haproxy_ready
+
+- name: "Phase 3: Seed TCExam data for new topology"
   import_playbook: seed_data.yml

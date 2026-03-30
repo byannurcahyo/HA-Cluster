@@ -38,7 +38,7 @@
       systemd:
         name: "{{ patroni_service_name }}"
         state: stopped
-      delegate_to: "{{ item.fqdn }}"
+      delegate_to: "{{ item.name }}"
       loop: "{{ db_node_list }}"
       loop_control:
         label: "{{ item.name }}"
@@ -50,10 +50,10 @@
     - name: Wait for Patroni to fully stop on all nodes
       wait_for:
         port: "{{ patroni_rest_port }}"
-        host: "{{ item.fqdn }}"
+        host: "{{ item.ip }}"
         state: stopped
         timeout: "{{ patroni_stop_timeout }}"
-      delegate_to: "{{ item.fqdn }}"
+      delegate_to: "{{ item.name }}"
       loop: "{{ db_node_list }}"
       loop_control:
         label: "{{ item.name }}"
@@ -76,7 +76,7 @@
             -w -t {{ postgresql_stop_timeout }}
           become: true
           become_user: "{{ postgresql_superuser }}"
-          delegate_to: "{{ item.fqdn }}"
+          delegate_to: "{{ item.name }}"
           loop: "{{ db_node_list }}"
           loop_control:
             label: "{{ item.name }}"
@@ -90,7 +90,7 @@
             host: 127.0.0.1
             state: started
             timeout: 30
-          delegate_to: "{{ item.fqdn }}"
+          delegate_to: "{{ item.name }}"
           loop: "{{ db_node_list }}"
           loop_control:
             label: "{{ item.name }}"
@@ -103,7 +103,7 @@
             -t -A -c "SELECT subname FROM pg_subscription;"
           become: true
           become_user: "{{ postgresql_superuser }}"
-          delegate_to: "{{ item.fqdn }}"
+          delegate_to: "{{ item.name }}"
           loop: "{{ db_node_list }}"
           loop_control:
             label: "{{ item.name }}"
@@ -120,7 +120,7 @@
                 DROP SUBSCRIPTION IF EXISTS {{ sub_item }};"
           become: true
           become_user: "{{ postgresql_superuser }}"
-          delegate_to: "{{ node_result.item.fqdn }}"
+          delegate_to: "{{ node_result.item.name }}"
           loop: "{{ existing_subscriptions.results | default([]) }}"
           loop_control:
             loop_var: node_result
@@ -148,7 +148,7 @@
             -t -A -c "SELECT pubname FROM pg_publication;"
           become: true
           become_user: "{{ postgresql_superuser }}"
-          delegate_to: "{{ item.fqdn }}"
+          delegate_to: "{{ item.name }}"
           loop: "{{ db_node_list }}"
           loop_control:
             label: "{{ item.name }}"
@@ -180,7 +180,7 @@
           environment:
             ETCDCTL_API: "3"
             ETCDCTL_ENDPOINTS: "{{ etcd_endpoints }}"
-          delegate_to: "{{ db_node_list[0].fqdn }}"
+          delegate_to: "{{ db_node_list[0].name }}"
           run_once: true
           changed_when: true
           ignore_errors: true
@@ -191,7 +191,7 @@
           environment:
             ETCDCTL_API: "3"
             ETCDCTL_ENDPOINTS: "{{ etcd_endpoints }}"
-          delegate_to: "{{ db_node_list[0].fqdn }}"
+          delegate_to: "{{ db_node_list[0].name }}"
           loop: "{{ db_node_list }}"
           loop_control:
             label: "{{ item.name }}"
@@ -202,6 +202,16 @@
     # ----------------------------------------------------------------
     # Step 6: Stop PostgreSQL if temporarily started
     # ----------------------------------------------------------------
+    - name: Check if PostgreSQL is running standalone
+      stat:
+        path: "{{ postgresql_data_dir }}/postmaster.pid"
+      delegate_to: "{{ item.name }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+      register: pg_pid_check
+
     - name: Stop PostgreSQL if temporarily started
       command: >
         {{ postgresql_bin_dir }}/pg_ctl stop
@@ -209,12 +219,12 @@
         -m fast -w -t {{ postgresql_stop_timeout }}
       become: true
       become_user: "{{ postgresql_superuser }}"
-      delegate_to: "{{ item.fqdn }}"
-      loop: "{{ db_node_list }}"
+      delegate_to: "{{ item.item.name }}"
+      loop: "{{ pg_pid_check.results }}"
       loop_control:
-        label: "{{ item.name }}"
+        label: "{{ item.item.name }}"
+      when: item.stat.exists
       run_once: true
-      ignore_errors: true
 
     # ----------------------------------------------------------------
     # Step 7: Remove PostgreSQL data directories on all nodes
@@ -224,7 +234,7 @@
       file:
         path: "{{ postgresql_data_dir }}"
         state: absent
-      delegate_to: "{{ item.fqdn }}"
+      delegate_to: "{{ item.name }}"
       loop: "{{ db_node_list }}"
       loop_control:
         label: "{{ item.name }}"
@@ -238,7 +248,7 @@
         owner: "{{ postgresql_superuser }}"
         group: "{{ postgresql_superuser }}"
         mode: "0700"
-      delegate_to: "{{ item.fqdn }}"
+      delegate_to: "{{ item.name }}"
       loop: "{{ db_node_list }}"
       loop_control:
         label: "{{ item.name }}"
@@ -247,20 +257,12 @@
     # ----------------------------------------------------------------
     # Step 8: Re-template Patroni configuration with new topology
     # ----------------------------------------------------------------
-    - name: Template Patroni configuration for new topology
-      template:
-        src: "patroni.yml.j2"
-        dest: "{{ patroni_config_file }}"
-        owner: "{{ postgresql_superuser }}"
-        group: "{{ postgresql_superuser }}"
-        mode: "0600"
-      delegate_to: "{{ item.fqdn }}"
+    - name: Template Patroni configuration for all nodes
+      include_tasks: _template_patroni_config.yml
       loop: "{{ db_node_list }}"
       loop_control:
-        label: "{{ item.name }}"
-      run_once: true
-      vars:
-        current_node: "{{ item }}"
+        loop_var: target_node
+        label: "{{ target_node.name }}"
 
     # ----------------------------------------------------------------
     # Step 9: Start Patroni sequentially (node1 first — bootstraps as primary)
@@ -270,19 +272,19 @@
         name: "{{ patroni_service_name }}"
         state: started
         enabled: true
-      delegate_to: "{{ db_node_list[0].fqdn }}"
+      delegate_to: "{{ db_node_list[0].name }}"
       run_once: true
 
     - name: Wait for primary node Patroni API to respond
       uri:
-        url: "http://{{ db_node_list[0].fqdn }}:{{ patroni_rest_port }}/health"
+        url: "http://{{ db_node_list[0].ip }}:{{ patroni_rest_port }}/health"
         method: GET
         status_code: [200]
       register: primary_health
       until: primary_health.status == 200
       retries: "{{ (patroni_start_timeout / 5) | int }}"
       delay: 5
-      delegate_to: "{{ db_node_list[0].fqdn }}"
+      delegate_to: "{{ db_node_list[0].name }}"
       run_once: true
 
     - name: Start Patroni on remaining nodes sequentially
@@ -298,14 +300,14 @@
     # ----------------------------------------------------------------
     - name: Wait for Patroni REST API on all nodes
       uri:
-        url: "http://{{ item.fqdn }}:{{ patroni_rest_port }}/health"
+        url: "http://{{ item.ip }}:{{ patroni_rest_port }}/health"
         method: GET
         status_code: [200]
       register: node_health
       until: node_health.status == 200
       retries: "{{ (patroni_api_wait_timeout / 5) | int }}"
       delay: 5
-      delegate_to: "{{ item.fqdn }}"
+      delegate_to: "{{ item.name }}"
       loop: "{{ db_node_list }}"
       loop_control:
         label: "{{ item.name }}"
@@ -325,15 +327,50 @@
       when: topology == 'multi_master'
 
     # ----------------------------------------------------------------
+    # Step 11.5: Deploy topology metric script and update metric
+    # ----------------------------------------------------------------
+    - name: Template topology metric update script
+      ansible.builtin.template:
+        src: update_topology_metric.sh.j2
+        dest: /usr/local/bin/update_topology_metric.sh
+        owner: root
+        group: root
+        mode: "0755"
+      delegate_to: "{{ item.name }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+
+    - name: Update topology metric on all DB nodes
+      ansible.builtin.command:
+        cmd: /usr/local/bin/update_topology_metric.sh {{ topology }}
+      become: true
+      delegate_to: "{{ item.name }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+      register: topology_metric_update
+
+    - name: Display topology metric update result
+      debug:
+        msg: "{{ item.stdout }}"
+      loop: "{{ topology_metric_update.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      run_once: true
+
+    # ----------------------------------------------------------------
     # Step 12: Verify cluster health
     # ----------------------------------------------------------------
     - name: Query Patroni cluster status
       uri:
-        url: "http://{{ db_node_list[0].fqdn }}:{{ patroni_rest_port }}/cluster"
+        url: "http://{{ db_node_list[0].ip }}:{{ patroni_rest_port }}/cluster"
         method: GET
         return_content: true
       register: cluster_status
-      delegate_to: "{{ db_node_list[0].fqdn }}"
+      delegate_to: "{{ db_node_list[0].name }}"
       run_once: true
 
     - name: Display cluster health
@@ -345,10 +382,10 @@
 
     - name: Verify all nodes are running
       uri:
-        url: "http://{{ item.fqdn }}:{{ patroni_rest_port }}/health"
+        url: "http://{{ item.ip }}:{{ patroni_rest_port }}/health"
         method: GET
         status_code: [200]
-      delegate_to: "{{ item.fqdn }}"
+      delegate_to: "{{ item.name }}"
       loop: "{{ db_node_list }}"
       loop_control:
         label: "{{ item.name }}"
@@ -370,7 +407,7 @@
         -m immediate -w -t 10
       become: true
       become_user: "{{ postgresql_superuser }}"
-      delegate_to: "{{ item.fqdn }}"
+      delegate_to: "{{ item.name }}"
       loop: "{{ db_node_list }}"
       loop_control:
         label: "{{ item.name }}"
@@ -381,7 +418,7 @@
       systemd:
         name: "{{ patroni_service_name }}"
         state: stopped
-      delegate_to: "{{ item.fqdn }}"
+      delegate_to: "{{ item.name }}"
       loop: "{{ db_node_list }}"
       loop_control:
         label: "{{ item.name }}"

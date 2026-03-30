@@ -1,0 +1,15 @@
+---
+# _template_patroni_config.yml
+# Template Patroni configuration for a single node
+
+- name: "Template Patroni configuration for {{ target_node.name }}"
+  template:
+    src: "{{ playbook_dir }}/../roles/database_cluster/templates/patroni.yml.j2"
+    dest: "{{ patroni_config_file }}"
+    owner: "{{ postgresql_superuser }}"
+    group: "{{ postgresql_superuser }}"
+    mode: "0600"
+  vars:
+    inventory_hostname: "{{ target_node.name }}"
+    ansible_host: "{{ target_node.ip }}"
+  delegate_to: "{{ target_node.name }}"
