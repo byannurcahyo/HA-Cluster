@@ -48,7 +48,7 @@ test: clean-testdata ## Run K6 load test (clears leftover test sessions first)
 
 clean-testdata: ## Truncate leftover test sessions/logs from previous runs
 	ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no root@43.134.122.32 \
-	  "PGPASSWORD='Ooyaeboo7nahphog' psql -h 127.0.0.1 -p 5000 -U tcexam -d tcexam -c \"TRUNCATE TABLE tce_tests_logs_answers RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_tests_logs RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_sessions RESTART IDENTITY CASCADE; UPDATE tce_tests_users SET testuser_status=0 WHERE testuser_status IN (1,3);\""
+	  "PGPASSWORD='Ooyaeboo7nahphog' psql -h 127.0.0.1 -p 5000 -U tcexam -d tcexam -c \"TRUNCATE TABLE tce_tests_logs_answers CASCADE; TRUNCATE TABLE tce_tests_logs CASCADE; TRUNCATE TABLE tce_sessions CASCADE; UPDATE tce_tests_users SET testuser_status=0 WHERE testuser_status IN (1,3);\""
 
 clean-alldata: ## ⚠️  DANGEROUS: Reset ALL test data including pre-registrations (requires make reset after)
 	ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no root@43.134.122.32 \
