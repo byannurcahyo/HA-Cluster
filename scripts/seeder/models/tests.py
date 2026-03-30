@@ -120,3 +120,37 @@ def generate_test_groups(
         )
 
     return groups
+
+
+def generate_test_users(
+    test_ids: list[int],
+    user_ids: list[int],
+) -> list[dict[str, Any]]:
+    """Pre-register users for tests via ``tce_tests_users``.
+
+    TCExam 16.x requires users to be pre-registered for tests before they
+    can start an exam. This function creates test_users records with
+    testuser_status=0 (not started) for all user-test combinations.
+
+    Args:
+        test_ids: Database-assigned test IDs.
+        user_ids: Database-assigned user IDs (students only).
+
+    Returns:
+        A list of dicts with test-user registration fields.
+    """
+    now: datetime = datetime.now(timezone.utc).replace(tzinfo=None)
+    registrations: list[dict[str, Any]] = []
+
+    for test_id in test_ids:
+        for user_id in user_ids:
+            registrations.append(
+                {
+                    "testuser_test_id": test_id,
+                    "testuser_user_id": user_id,
+                    "testuser_status": 0,  # 0 = not started, 1 = in progress, 3 = locked
+                    "testuser_creation_time": now.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+            )
+
+    return registrations

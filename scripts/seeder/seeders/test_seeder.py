@@ -2,7 +2,12 @@
 
 from typing import Any
 
-from models.tests import generate_test_groups, generate_test_subjects, generate_tests
+from models.tests import (
+    generate_test_groups,
+    generate_test_subjects,
+    generate_test_users,
+    generate_tests,
+)
 from seeders.base_seeder import BaseSeeder
 
 
@@ -13,12 +18,12 @@ class TestSeeder(BaseSeeder):
         """Truncate and re-seed tests, subject links, and test-group grants.
 
         Creates 10 tests, links each to random subject subsets,
-        and grants access to group 1.
+        grants access to group 1, and pre-registers all students for all tests.
         """
         print("  [*] Seeding tests...")
 
         # --- Truncate in dependency order ---
-        for table in ("tce_testgroups", "tce_test_subjects", "tce_test_subject_set", "tce_tests"):
+        for table in ("tce_tests_users", "tce_testgroups", "tce_test_subjects", "tce_test_subject_set", "tce_tests"):
             self.truncate(table)
 
         # --- Fetch existing subject IDs ---
@@ -27,6 +32,14 @@ class TestSeeder(BaseSeeder):
 
         if not subject_ids:
             print("  [!] No subjects found — run QuestionSeeder first.")
+            return
+
+        # --- Fetch existing student user IDs (user_level=1) ---
+        self.cursor.execute("SELECT user_id FROM tce_users WHERE user_level = 1")
+        user_ids: list[int] = [row[0] for row in self.cursor.fetchall()]
+
+        if not user_ids:
+            print("  [!] No students found — run UserSeeder first.")
             return
 
         # --- Tests ---
@@ -148,3 +161,28 @@ class TestSeeder(BaseSeeder):
         ]
         self.execute_batch(group_query, group_data)
         print(f"  [+] Granted group access for {len(group_data)} tests")
+
+        # --- Pre-register students for all tests ---
+        # TCExam 16.x requires users to be pre-registered before starting exams
+        print("  [*] Pre-registering students for tests...")
+        test_users: list[dict[str, Any]] = generate_test_users(
+            test_ids=test_ids,
+            user_ids=user_ids,
+        )
+        user_query: str = """
+            INSERT INTO tce_tests_users (
+                testuser_test_id, testuser_user_id,
+                testuser_status, testuser_creation_time
+            ) VALUES %s
+        """
+        user_data: list[tuple] = [
+            (
+                u["testuser_test_id"],
+                u["testuser_user_id"],
+                u["testuser_status"],
+                u["testuser_creation_time"],
+            )
+            for u in test_users
+        ]
+        self.execute_batch(user_query, user_data)
+        print(f"  [+] Pre-registered {len(user_data)} student-test combinations")

@@ -48,10 +48,14 @@ test: clean-testdata ## Run K6 load test (clears leftover test sessions first)
 
 clean-testdata: ## Truncate leftover test sessions/logs from previous runs
 	ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no root@43.156.180.191 \
+	  "sudo -u postgres psql -d tcexam -c \"TRUNCATE TABLE tce_tests_logs_answers RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_tests_logs RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_sessions RESTART IDENTITY CASCADE;\""
+
+clean-alldata: ## ⚠️  DANGEROUS: Reset ALL test data including pre-registrations (requires make reset after)
+	ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no root@43.156.180.191 \
 	  "sudo -u postgres psql -d tcexam -c \"TRUNCATE TABLE tce_tests_logs_answers RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_tests_logs RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_tests_users RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_sessions RESTART IDENTITY CASCADE;\""
 
 report: ## Generate analysis report
-	cd scripts/reporting && python3 main.py --topology $(TOPOLOGY)
+	./venv_reporting/bin/python3 -m scripts.reporting.main --topology $(TOPOLOGY)
 
 failover-inject: ## Inject failure on primary
 	cd scripts/failover && bash inject_failure.sh node1
