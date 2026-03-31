@@ -49,6 +49,16 @@ class UserSeeder(BaseSeeder):
         self.execute_batch(query, data)
         print(f"  [+] Inserted {len(data)} users ({5} admins, {1000} students)")
 
+        # Create default user group (group_id=1) if it doesn't exist
+        print("  [*] Creating default user group...")
+        self.cursor.execute("""
+            INSERT INTO tce_user_groups (group_id, group_name)
+            VALUES (1, 'Students')
+            ON CONFLICT (group_id) DO NOTHING
+        """)
+        self.conn.commit()
+        print("  [+] Default group created/verified")
+
         # Assign all students (user_level=1) to group 1 so they can see/take exams.
         # Tests are granted via tce_testgroups to group_id=1, so students must
         # be in that group or they won't see any available tests.

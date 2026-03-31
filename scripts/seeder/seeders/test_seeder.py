@@ -119,7 +119,7 @@ class TestSeeder(BaseSeeder):
                 ) VALUES (%s, %s, %s, %s, %s)
                 RETURNING tsubset_id
                 """,
-                (test_id, 1, 1, 20, 4),
+                (test_id, 1, 3, 20, 4),  # Use difficulty=3 to match available questions
             )
             row = self.cursor.fetchone()
             if row:
@@ -162,33 +162,11 @@ class TestSeeder(BaseSeeder):
         self.execute_batch(group_query, group_data)
         print(f"  [+] Granted group access for {len(group_data)} tests")
 
-        # --- Pre-register students for all tests ---
-        # TCExam 16.x requires users to be pre-registered before starting exams
-        print("  [*] Pre-registering students for tests...")
-        test_users: list[dict[str, Any]] = generate_test_users(
-            test_ids=test_ids,
-            user_ids=user_ids,
-        )
-        user_query: str = """
-            INSERT INTO tce_tests_users (
-                testuser_test_id, testuser_user_id,
-                testuser_status, testuser_creation_time
-            ) VALUES %s
-            ON CONFLICT (testuser_test_id, testuser_user_id, testuser_status)
-            DO NOTHING
-        """
-        user_data: list[tuple] = [
-            (
-                u["testuser_test_id"],
-                u["testuser_user_id"],
-                u["testuser_status"],
-                u["testuser_creation_time"],
-            )
-            for u in test_users
-        ]
-        inserted = self.execute_batch(user_query, user_data)
-        if inserted != len(user_data):
-            print(
-                f"  [!] WARNING: Expected {len(user_data)} registrations but only {inserted} were inserted"
-            )
-        print(f"  [+] Pre-registered {inserted} student-test combinations")
+        # --- NOTE: Individual test user registrations are NOT pre-seeded ---
+        # TCExam creates tce_tests_users records dynamically via F_createTest()
+        # when users start a test. Pre-seeding would violate the UNIQUE constraint
+        # on (testuser_test_id, testuser_user_id, testuser_status) and prevent
+        # F_createTest from working properly.
+        # 
+        # Access control is handled via tce_testgroups (already seeded above),
+        # which grants test access to user groups.

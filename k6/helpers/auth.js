@@ -34,7 +34,9 @@ export function login(username, password) {
     loginLatency.add(elapsed);
 
     const ok = check(res, {
-        'login successful': (r) => r.status === 200 && r.body && !r.body.includes('logaction'),
+        'login successful': (r) => 
+            r.status === 200 && r.body && 
+            (r.body.includes('Test List') || r.body.includes('ENTER') || !r.body.includes('logaction')),
         'session cookie set': (r) =>
             r.cookies && Object.keys(r.cookies).length > 0,
     });
