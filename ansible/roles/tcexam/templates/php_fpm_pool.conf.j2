@@ -13,16 +13,24 @@ listen.mode = 0660
 listen.backlog = {{ tcexam_fpm_listen_backlog | default(4096) }}
 
 ; --- Process manager ---
-; pm=static pre-forks all workers at startup, avoiding mid-ramp fork()
-; failures when vm.overcommit_memory=2 and there is no swap.
-; pm=dynamic/ondemand would spawn workers during the 1000-VU ramp which
-; can trigger ENOMEM under the strict overcommit policy.
+; pm=dynamic spawns workers on demand, optimizing memory during low load
+; while scaling up during peak traffic. With PgBouncer handling connection
+; pooling, we can safely run more PHP workers without exhausting PG connections.
+;
+; Process manager modes:
+; - static: all workers pre-forked (stable but memory-hungry)
+; - dynamic: scales between min_spare and max_spare (recommended)
+; - ondemand: workers created on request (most memory-efficient, higher latency)
 pm = {{ tcexam_fpm_pm }}
 pm.max_children = {{ tcexam_fpm_max_children }}
-{% if tcexam_fpm_pm != 'static' %}
+{% if tcexam_fpm_pm == 'dynamic' %}
 pm.start_servers = {{ tcexam_fpm_start_servers }}
 pm.min_spare_servers = {{ tcexam_fpm_min_spare_servers }}
 pm.max_spare_servers = {{ tcexam_fpm_max_spare_servers }}
+; Kill idle workers after this timeout (free memory during low traffic)
+pm.process_idle_timeout = {{ tcexam_fpm_process_idle_timeout | default('30s') }}
+{% elif tcexam_fpm_pm == 'ondemand' %}
+pm.process_idle_timeout = {{ tcexam_fpm_process_idle_timeout | default('10s') }}
 {% endif %}
 pm.max_requests = {{ tcexam_fpm_max_requests }}
 

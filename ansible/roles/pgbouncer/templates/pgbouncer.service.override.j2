@@ -1,0 +1,11 @@
+# PgBouncer systemd service override
+[Service]
+User=postgres
+Group=postgres
+ExecStart=
+ExecStart=/usr/sbin/pgbouncer {{ pgbouncer_config_dir }}/pgbouncer.ini
+Restart=on-failure
+RestartSec=5
+
+# Increase file descriptor limit for high concurrency
+LimitNOFILE=65536

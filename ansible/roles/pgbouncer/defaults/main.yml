@@ -1,0 +1,96 @@
+---
+# =============================================================================
+# PgBouncer Role Defaults
+# =============================================================================
+# PgBouncer: Lightweight connection pooler for PostgreSQL
+# Reduces connection overhead and improves concurrency handling
+# =============================================================================
+
+# --- PgBouncer Installation ---
+pgbouncer_version: "1.23.1"
+
+# --- Connection Settings ---
+# Listen on localhost only (HAProxy connects to PgBouncer, not directly to PG)
+pgbouncer_listen_addr: "127.0.0.1"
+pgbouncer_listen_port: 6432
+
+# Pool mode: transaction is optimal for web apps (connection returned after each transaction)
+# - session: connection held for entire session (like direct PG)
+# - transaction: connection returned after each transaction (best for web)
+# - statement: connection returned after each statement (most aggressive)
+pgbouncer_pool_mode: "transaction"
+
+# --- Pool Sizing ---
+# max_client_conn: Max connections from PHP-FPM to PgBouncer
+# Should be >= PHP-FPM workers × 2 (read + write connections)
+pgbouncer_max_client_conn: 500
+
+# default_pool_size: Connections per user/database pair to backend PostgreSQL
+# Key multiplier: with 300 clients, pool_size=50 means 50 actual PG connections
+pgbouncer_default_pool_size: 50
+
+# min_pool_size: Minimum connections kept open (avoid cold start latency)
+pgbouncer_min_pool_size: 10
+
+# reserve_pool_size: Extra connections for burst traffic
+pgbouncer_reserve_pool_size: 25
+
+# reserve_pool_timeout: Wait time before using reserve pool
+pgbouncer_reserve_pool_timeout: 3
+
+# --- Timeouts ---
+# server_connect_timeout: Timeout for connecting to PostgreSQL
+pgbouncer_server_connect_timeout: 5
+
+# server_login_timeout: Timeout for PostgreSQL login
+pgbouncer_server_login_timeout: 10
+
+# query_timeout: Max query execution time (0 = disabled)
+pgbouncer_query_timeout: 0
+
+# query_wait_timeout: Max time a query can wait for a connection
+pgbouncer_query_wait_timeout: 120
+
+# client_idle_timeout: Close idle client connections after this time
+pgbouncer_client_idle_timeout: 0
+
+# server_idle_timeout: Close idle server connections after this time
+pgbouncer_server_idle_timeout: 600
+
+# --- Authentication ---
+pgbouncer_auth_type: "md5"
+pgbouncer_auth_file: "/etc/pgbouncer/userlist.txt"
+
+# --- Admin Settings ---
+pgbouncer_admin_users: "pgbouncer"
+pgbouncer_stats_users: "pgbouncer"
+
+# --- Logging ---
+pgbouncer_log_connections: 0
+pgbouncer_log_disconnections: 0
+pgbouncer_log_pooler_errors: 1
+
+# --- Paths ---
+pgbouncer_config_dir: "/etc/pgbouncer"
+pgbouncer_log_dir: "/var/log/pgbouncer"
+pgbouncer_pid_file: "/var/run/pgbouncer/pgbouncer.pid"
+pgbouncer_unix_socket_dir: "/var/run/pgbouncer"
+
+# --- Database Routing ---
+# Define both write and read databases for R/W splitting
+pgbouncer_databases:
+  # Write database: connects to HAProxy write port (primary only)
+  tcexam_write:
+    host: "127.0.0.1"
+    port: "{{ haproxy_write_port }}"
+    dbname: "{{ tcexam_db_name }}"
+  # Read database: connects to HAProxy read port (replicas)
+  tcexam_read:
+    host: "127.0.0.1"
+    port: "{{ haproxy_read_port }}"
+    dbname: "{{ tcexam_db_name }}"
+  # Default (fallback): write port
+  tcexam:
+    host: "127.0.0.1"
+    port: "{{ haproxy_write_port }}"
+    dbname: "{{ tcexam_db_name }}"

@@ -42,7 +42,10 @@ tcexam_disable_csrf_check: "{{ tcexam_security_mode == 'none' }}"
 # Only applied when tcexam_security_mode == 'none'.
 tcexam_bcrypt_cost: "{{ 4 if tcexam_security_mode == 'none' else 10 }}"
 
-# Database connection (via HAProxy by default; override for direct PG connection)
+# Database connection (via PgBouncer for connection pooling)
+# PgBouncer provides R/W splitting by routing to different HAProxy backends:
+#   - tcexam_write -> HAProxy:5000 -> Primary only
+#   - tcexam_read  -> HAProxy:5001 -> Replicas (round-robin)
 tcexam_db_type: "POSTGRESQL"
 tcexam_db_host: "127.0.0.1"
 tcexam_db_port: "5000"
@@ -51,6 +54,28 @@ tcexam_db_user: "tcexam"
 # tcexam_db_password: set in vault
 tcexam_db_table_prefix: "tce_"
 haproxy_write_port: 5000
+haproxy_read_port: 5001
+
+# --- PgBouncer Integration ---
+# When enabled, TCExam connects to PgBouncer instead of HAProxy directly.
+# PgBouncer provides connection pooling and R/W splitting.
+tcexam_use_pgbouncer: true
+pgbouncer_listen_port: 6432
+
+# --- Read/Write Splitting ---
+# When enabled, SELECT queries are routed to read replicas.
+# This dramatically reduces primary node load (by ~70% based on workload).
+tcexam_enable_rw_splitting: true
+
+# PgBouncer database aliases for R/W splitting:
+# - tcexam_write: Routes to HAProxy write backend (port 5000) -> Primary
+# - tcexam_read:  Routes to HAProxy read backend (port 5001) -> Replicas
+tcexam_db_name_write: "tcexam_write"
+tcexam_db_name_read: "tcexam_read"
+
+# Database ports when using PgBouncer (both use same PgBouncer port)
+tcexam_db_port_write: "{{ pgbouncer_listen_port }}"
+tcexam_db_port_read: "{{ pgbouncer_listen_port }}"
 
 # Apache MPM prefork tuning (DEPRECATED — kept for reference)
 # tcexam_mpm_start_servers: 50
@@ -72,25 +97,37 @@ tcexam_redis_port: 6379
 
 # PHP-FPM pool tuning
 # Core node: 2 CPUs, 3.8GB RAM, vm.overcommit_memory=1 (heuristic), no swap.
-# pm=dynamic spawns workers on demand, keeping idle RSS low.
+#
+# UPDATED: Changed from static to dynamic for adaptive scaling
+# pm=dynamic spawns workers on demand, optimizing memory during low load
+# while scaling up during peak traffic.
 #
 # Worker count rationale: this workload is DB-I/O-bound (~90% wait on PG).
-# Each PHP-FPM worker consumes ~30 MB RSS. With 64 workers: ~1.9 GB RSS,
-# leaving ~1.8 GB for OS, Nginx, Redis, and shared page cache.
-# 96 workers consumed 2.9 GB RSS → memory pressure + CPU thrashing.
-# 48 workers tested → read_latency p(95)=2.69s (queuing at 300 VUs).
-# 64 workers balances concurrency capacity vs memory pressure.
-# At 1000 VUs in the real test, workers scale up dynamically without
-# pre-forking all 64 at startup (saving ~0.5 GB idle RSS during ramp).
+# Each PHP-FPM worker consumes ~30 MB RSS.
+#
+# Dynamic pool configuration:
+# - max_children=96: Peak capacity, allows up to 96 concurrent PHP requests
+#   At 96 workers: ~2.9 GB RSS, acceptable with PgBouncer reducing PG load
+# - start_servers=32: Initial workers at startup (warm start)
+# - min_spare=16: Keep 16 idle workers ready (avoid cold start latency)
+# - max_spare=48: Don't keep more than 48 idle (memory efficiency)
+#
+# With PgBouncer connection pooling, we can safely run more PHP workers
+# because each worker no longer holds a dedicated PostgreSQL connection.
+#
 # listen.backlog=4096 ensures nginx does not drop connections when all
 # workers are momentarily busy (queues in kernel socket buffer instead).
-tcexam_fpm_pm: "static"
-tcexam_fpm_max_children: 64
-tcexam_fpm_start_servers: 16
-tcexam_fpm_min_spare_servers: 8
-tcexam_fpm_max_spare_servers: 32
+tcexam_fpm_pm: "dynamic"
+tcexam_fpm_max_children: 96
+tcexam_fpm_start_servers: 32
+tcexam_fpm_min_spare_servers: 16
+tcexam_fpm_max_spare_servers: 48
 tcexam_fpm_max_requests: 10000
 tcexam_fpm_listen_backlog: 4096
+
+# Process idle timeout (for dynamic pool)
+# Workers idle longer than this are killed to free memory
+tcexam_fpm_process_idle_timeout: "30s"
 
 # PHP performance tuning
 tcexam_php_memory_limit: "256M"

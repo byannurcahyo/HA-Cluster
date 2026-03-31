@@ -1,0 +1,142 @@
+<?php
+//============================================================+
+// File name   : tce_db_rw_wrapper.php
+// Description : Read/Write splitting wrapper for TCExam
+//
+// This wrapper intercepts database queries and routes them to:
+// - Read replica (via tcexam_read PgBouncer pool) for SELECT queries
+// - Primary (via tcexam_write PgBouncer pool) for INSERT/UPDATE/DELETE
+//
+// Author: HA-Cluster Project
+//============================================================+
+
+/**
+ * @file
+ * Read/Write splitting database wrapper for high-availability PostgreSQL.
+ * @package com.tecnick.tcexam.shared.code
+ */
+
+// Global read connection (lazy-initialized)
+$GLOBALS['db_read'] = null;
+
+/**
+ * Get or create a dedicated read connection to the replica pool.
+ * 
+ * @return resource|false PostgreSQL connection resource or false on failure
+ */
+function F_db_get_read_connection() {
+    // Return cached connection if available and valid
+    if ($GLOBALS['db_read'] !== null) {
+        // Check if connection is still alive
+        if (@pg_connection_status($GLOBALS['db_read']) === PGSQL_CONNECTION_OK) {
+            return $GLOBALS['db_read'];
+        }
+        // Connection dead, clear it
+        $GLOBALS['db_read'] = null;
+    }
+    
+    // Check if R/W splitting is enabled
+    if (!defined('K_DATABASE_RW_SPLITTING') || !K_DATABASE_RW_SPLITTING) {
+        // R/W splitting disabled, return the main connection
+        global $db;
+        return $db;
+    }
+    
+    // Build connection string for read replica pool
+    $connection_string = sprintf(
+        "host='%s' port='%s' dbname='%s' user='%s' password='%s'",
+        K_DATABASE_READ_HOST,
+        K_DATABASE_READ_PORT,
+        K_DATABASE_READ_NAME,
+        K_DATABASE_USER_NAME,
+        K_DATABASE_USER_PASSWORD
+    );
+    
+    // Connect to read pool
+    $GLOBALS['db_read'] = @pg_connect($connection_string, PGSQL_CONNECT_FORCE_NEW);
+    
+    if ($GLOBALS['db_read'] === false) {
+        // Fallback to write connection if read pool fails
+        global $db;
+        return $db;
+    }
+    
+    return $GLOBALS['db_read'];
+}
+
+/**
+ * Determine if a query is a read-only SELECT query.
+ * 
+ * @param string $sql The SQL query to analyze
+ * @return bool True if query is read-only, false otherwise
+ */
+function F_is_read_query($sql) {
+    // Normalize whitespace and get first keyword
+    $sql_trimmed = trim(preg_replace('/\s+/', ' ', $sql));
+    $first_word = strtoupper(strtok($sql_trimmed, ' '));
+    
+    // Read-only operations
+    $read_operations = ['SELECT', 'SHOW', 'DESCRIBE', 'EXPLAIN'];
+    
+    // Check if it's a read operation
+    if (!in_array($first_word, $read_operations)) {
+        return false;
+    }
+    
+    // SELECT ... FOR UPDATE is a write operation
+    if ($first_word === 'SELECT') {
+        $sql_upper = strtoupper($sql_trimmed);
+        if (strpos($sql_upper, 'FOR UPDATE') !== false || 
+            strpos($sql_upper, 'FOR SHARE') !== false ||
+            strpos($sql_upper, 'FOR NO KEY UPDATE') !== false) {
+            return false;
+        }
+    }
+    
+    return true;
+}
+
+/**
+ * Smart query execution with automatic read/write routing.
+ * 
+ * This function analyzes the SQL query and routes it to the appropriate
+ * database connection:
+ * - SELECT queries -> Read replica pool (tcexam_read)
+ * - INSERT/UPDATE/DELETE -> Primary pool (tcexam_write)
+ * 
+ * @param string $sql The SQL query to execute
+ * @param resource $db The default database connection (write)
+ * @return resource|false Query result or false on failure
+ */
+function F_db_query_smart($sql, $db) {
+    // Check if R/W splitting is enabled
+    if (defined('K_DATABASE_RW_SPLITTING') && K_DATABASE_RW_SPLITTING) {
+        if (F_is_read_query($sql)) {
+            // Route to read connection
+            $read_db = F_db_get_read_connection();
+            if ($read_db !== false) {
+                return @pg_query($read_db, $sql);
+            }
+        }
+    }
+    
+    // Default: use write connection
+    return @pg_query($db, $sql);
+}
+
+/**
+ * Close the read connection when script ends.
+ */
+function F_db_close_read_connection() {
+    if ($GLOBALS['db_read'] !== null) {
+        @pg_close($GLOBALS['db_read']);
+        $GLOBALS['db_read'] = null;
+    }
+}
+
+// Register shutdown function to clean up read connection
+register_shutdown_function('F_db_close_read_connection');
+
+//============================================================+
+// END OF FILE
+//============================================================+

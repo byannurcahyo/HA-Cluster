@@ -23,6 +23,15 @@
     - loadbalancer
   tags: [haproxy]
 
+- name: Deploy PgBouncer connection pooler
+  hosts: core
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - pgbouncer
+  tags: [pgbouncer]
+
 - name: Deploy TCExam application
   hosts: core
   become: true

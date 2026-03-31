@@ -33,6 +33,9 @@ export function login(username, password) {
 
     loginLatency.add(elapsed);
 
+    // Login is successful if we see the "Test List" page after redirects.
+    // The check for 'logaction' absence catches the redirect page (title "ENTER")
+    // which doesn't have the login form.
     const ok = check(res, {
         'login successful': (r) => 
             r.status === 200 && r.body && 

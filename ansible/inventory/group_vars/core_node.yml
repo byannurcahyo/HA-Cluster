@@ -4,8 +4,12 @@
 # =============================================================================
 
 # --- HAProxy ---
+# maxconn: Total concurrent connections HAProxy can handle
+# server_maxconn: Per-backend server connection limit
+# Increased from 64 to 300 to reduce queue time with 1000 VUs
+# Calculation: 1000 VUs / 3 nodes ≈ 333 per node, set 300 for safety margin
 haproxy_maxconn: 4096
-haproxy_server_maxconn: 64
+haproxy_server_maxconn: 300
 haproxy_connect_timeout: 5000
 haproxy_client_timeout: 60000
 haproxy_server_timeout: 60000
@@ -13,6 +17,19 @@ haproxy_queue_timeout: 5000
 haproxy_check_interval: 3000
 haproxy_check_fall: 3
 haproxy_check_rise: 2
+
+# --- PgBouncer ---
+# Connection pooler sitting between PHP-FPM and HAProxy
+# Reduces PostgreSQL connection overhead and enables R/W splitting
+pgbouncer_listen_addr: "127.0.0.1"
+pgbouncer_listen_port: 6432
+pgbouncer_pool_mode: "transaction"
+pgbouncer_max_client_conn: 500
+pgbouncer_default_pool_size: 50
+pgbouncer_min_pool_size: 10
+pgbouncer_reserve_pool_size: 25
+pgbouncer_reserve_pool_timeout: 3
+pgbouncer_query_wait_timeout: 120
 
 # --- Prometheus ---
 prometheus_scrape_interval: "15s"

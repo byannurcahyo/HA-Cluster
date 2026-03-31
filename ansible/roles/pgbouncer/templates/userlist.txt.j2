@@ -1,0 +1,12 @@
+{{ ansible_managed | comment(decoration="; ") }}
+;
+; PgBouncer userlist
+; Format: "username" "password"
+; Password can be plain text, md5 hash, or scram-sha-256
+;
+
+; TCExam application user
+"{{ tcexam_db_user }}" "{{ tcexam_db_password }}"
+
+; PgBouncer admin user (for SHOW commands)
+"pgbouncer" "{{ pgbouncer_admin_password | default(tcexam_db_password) }}"

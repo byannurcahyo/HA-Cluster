@@ -1,6 +1,8 @@
 // Environment configuration
 // Default to core server (application + HAProxy for DB routing)
-export const BASE_URL = __ENV.BASE_URL || 'http://43.134.122.32';
+// IMPORTANT: Use domain name instead of IP to match TCExam's K_PATH_HOST setting
+// This ensures session cookies work correctly after redirects
+export const BASE_URL = __ENV.BASE_URL || 'http://core.byannurcahyo.my.id';
 export const TOPOLOGY = __ENV.TOPOLOGY || 'ms-ring';
 export const SCENARIO = __ENV.SCENARIO || 'baseline';
 

@@ -1,64 +1,84 @@
 <?php
 //============================================================+
 // File name   : tce_db_config.php
-// Begin       : 2001-09-02
-// Last Update : 2023-11-30
+// Description : Database configuration file with R/W splitting support
 //
-// Description : Database configuration file.
-//
-// Author: Nicola Asuni
-//
-// (c) Copyright:
-//               Nicola Asuni
-//               Tecnick.com LTD
-//               www.tecnick.com
-//               info@tecnick.com
-//
-// License:
-//    Copyright (C) 2004-2026 Nicola Asuni - Tecnick.com LTD
-//    See LICENSE.TXT file for more information.
+// Modified for HA-Cluster load testing with PgBouncer
+// - Supports separate read and write database connections
+// - Routes SELECT queries to read replicas via PgBouncer
+// - Routes INSERT/UPDATE/DELETE to primary via PgBouncer
 //============================================================+
 
 /**
- * @file
- * Database configuration file.
- * @package com.tecnick.tcexam.shared.cfg
- */
-
-/**
- * database type (MYSQL, POSTGRESQL, ORACLE)
+ * Database type (MYSQL, POSTGRESQL, ORACLE)
  */
 define('K_DATABASE_TYPE', '{{ tcexam_db_type }}');
 
 /**
- * database Host name (eg: localhost)
+ * Database Host name (PgBouncer on localhost)
  */
 define('K_DATABASE_HOST', '{{ tcexam_db_host }}');
 
 /**
- * database port (eg: 3306, 5432, 1521)
+ * Database port (PgBouncer port for write connections)
  */
-define('K_DATABASE_PORT', '{{ tcexam_db_port | default(haproxy_write_port) }}');
+define('K_DATABASE_PORT', '{{ tcexam_db_port_write | default(pgbouncer_listen_port | default(6432)) }}');
 
 /**
- * database name (TCExam)
+ * Database name (PgBouncer database alias for writes)
+ * Maps to tcexam_write in PgBouncer config -> HAProxy:5000 -> Primary
  */
-define('K_DATABASE_NAME', '{{ tcexam_db_name }}');
+define('K_DATABASE_NAME', '{{ tcexam_db_name_write | default("tcexam_write") }}');
 
 /**
- * database user name
+ * Database user name
  */
 define('K_DATABASE_USER_NAME', '{{ tcexam_db_user }}');
 
 /**
- * database user password
+ * Database user password
  */
 define('K_DATABASE_USER_PASSWORD', '{{ tcexam_db_password }}');
 
 /**
- * prefix for database tables names
+ * Prefix for database tables names
  */
 define('K_TABLE_PREFIX', '{{ tcexam_db_table_prefix }}');
+
+// =============================================================================
+// READ/WRITE SPLITTING CONFIGURATION
+// =============================================================================
+// When enabled, SELECT queries are routed to read replicas for better
+// load distribution. This dramatically reduces primary node load.
+// =============================================================================
+
+{% if tcexam_enable_rw_splitting | default(true) %}
+/**
+ * Enable Read/Write splitting
+ */
+define('K_DATABASE_RW_SPLITTING', true);
+
+/**
+ * Read database host (same as write - PgBouncer handles routing)
+ */
+define('K_DATABASE_READ_HOST', '{{ tcexam_db_host }}');
+
+/**
+ * Read database port (same PgBouncer port)
+ */
+define('K_DATABASE_READ_PORT', '{{ tcexam_db_port_read | default(pgbouncer_listen_port | default(6432)) }}');
+
+/**
+ * Read database name (PgBouncer database alias for reads)
+ * Maps to tcexam_read in PgBouncer config -> HAProxy:5001 -> Replicas
+ */
+define('K_DATABASE_READ_NAME', '{{ tcexam_db_name_read | default("tcexam_read") }}');
+{% else %}
+/**
+ * Read/Write splitting disabled - all queries go to primary
+ */
+define('K_DATABASE_RW_SPLITTING', false);
+{% endif %}
 
 // -----------------------------------------------------------------------------
 // --- DATABASE TABLES NAMES (DO NOT CHANGE) -----------------------------------
