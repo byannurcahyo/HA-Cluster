@@ -42,8 +42,11 @@ pgbouncer_reserve_pool_timeout: 3
 # server_connect_timeout: Timeout for connecting to PostgreSQL
 pgbouncer_server_connect_timeout: 5
 
-# server_login_timeout: Timeout for PostgreSQL login
-pgbouncer_server_login_timeout: 10
+# server_login_retry: Retry interval after failed login attempt
+pgbouncer_server_login_retry: 15
+
+# client_login_timeout: Timeout for client login
+pgbouncer_client_login_timeout: 60
 
 # query_timeout: Max query execution time (0 = disabled)
 pgbouncer_query_timeout: 0

@@ -29,7 +29,8 @@ reserve_pool_timeout = {{ pgbouncer_reserve_pool_timeout }}
 
 ; --- Timeouts ---
 server_connect_timeout = {{ pgbouncer_server_connect_timeout }}
-server_login_timeout = {{ pgbouncer_server_login_timeout }}
+server_login_retry = {{ pgbouncer_server_login_retry }}
+client_login_timeout = {{ pgbouncer_client_login_timeout }}
 query_timeout = {{ pgbouncer_query_timeout }}
 query_wait_timeout = {{ pgbouncer_query_wait_timeout }}
 client_idle_timeout = {{ pgbouncer_client_idle_timeout }}
