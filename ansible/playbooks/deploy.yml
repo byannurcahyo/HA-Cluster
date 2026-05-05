@@ -64,7 +64,29 @@
   tags: [database, db]
 
 # =============================================================================
-# STEP 4: Replication Configuration (DB Nodes)
+# STEP 4: Create Application Database (before replication setup)
+# =============================================================================
+- name: Create tcexam database on all DB nodes (for MM topologies)
+  hosts: db_nodes
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  tasks:
+    - name: Create tcexam database
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d postgres --set ON_ERROR_STOP=1 -c "CREATE DATABASE {{ tcexam_db_name }};"
+      become: true
+      become_user: postgres
+      register: create_db_result
+      failed_when: false
+      changed_when: "'CREATE DATABASE' in create_db_result.stdout"
+    - name: Notify database creation
+      ansible.builtin.debug:
+        msg: "tcexam database ensured on {{ inventory_hostname }}"
+  tags: [database, db, replication]
+
+# =============================================================================
+# STEP 5: Replication Configuration (DB Nodes)
 # =============================================================================
 # Setelah Patroni cluster terbentuk, setup replication sesuai topology:
 # - ms-ring / ms-triangle: Streaming replication (binary replication)
@@ -102,6 +124,20 @@
   roles:
     - loadbalancer  # Install HAProxy (core only) + exporters (all nodes)
   tags: [loadbalancer, haproxy, exporters]
+
+# =============================================================================
+# STEP 5.5: PgBouncer Connection Pooler (Core Node)
+# =============================================================================
+# Install PgBouncer di core node untuk connection pooling dan R/W splitting.
+# PgBouncer duduk antara PHP-FPM dan HAProxy.
+- name: Deploy PgBouncer connection pooler
+  hosts: core
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  roles:
+    - pgbouncer
+  tags: [pgbouncer, pooler]
 
 # =============================================================================
 # STEP 6: TCExam Application Deployment (Core Node)

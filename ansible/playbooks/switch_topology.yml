@@ -2,7 +2,6 @@
 - name: Switch cluster topology
   hosts: db_nodes
   become: true
-  serial: 1
   vars_files:
     - ../vault/secrets.yml
   pre_tasks:

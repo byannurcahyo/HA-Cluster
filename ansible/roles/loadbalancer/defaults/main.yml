@@ -42,6 +42,12 @@ haproxy_check_interval: 3000  # Health check setiap 3 detik
 haproxy_check_fall: 3         # Mark server DOWN setelah 3 failed checks
 haproxy_check_rise: 2         # Mark server UP setelah 2 successful checks
 
+# Multi-master write strategy
+# - single-writer: pin write traffic to one preferred node (others backup)
+# - multi-writer:  distribute write traffic to all healthy primaries
+mm_write_mode: "single-writer"
+mm_primary_writer_node: "node1"
+
 # PostgreSQL / Patroni ports
 postgresql_port: 5432      # PostgreSQL listen port
 patroni_rest_port: 8008    # Patroni REST API untuk health check

@@ -1,13 +1,17 @@
 // Scenario configuration objects for K6 load tests
 
+const _bVus = parseInt(typeof __ENV !== 'undefined' ? (__ENV.VUS || '1000') : '1000', 10);
+const _bRampUp = Math.min(10, Math.max(2, Math.ceil(_bVus / 100)));
+const _bSustained = 50 - _bRampUp - 5;
+
 export const baselineScenario = {
     baseline: {
         executor: 'ramping-vus',
         startVUs: 0,
         stages: [
-            { duration: '10m', target: 1000 },  // Ramp up to 1000 VUs
-            { duration: '30m', target: 1000 },  // Sustained load
-            { duration: '5m', target: 0 },      // Ramp down
+            { duration: `${_bRampUp}m`, target: _bVus },
+            { duration: `${_bSustained}m`, target: _bVus },
+            { duration: '5m', target: 0 },
         ],
         gracefulRampDown: '30s',
     },

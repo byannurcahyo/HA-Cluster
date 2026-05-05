@@ -119,7 +119,7 @@ class TestSeeder(BaseSeeder):
                 ) VALUES (%s, %s, %s, %s, %s)
                 RETURNING tsubset_id
                 """,
-                (test_id, 1, 3, 20, 4),  # Use difficulty=3 to match available questions
+                (test_id, 1, 3, 30, 4),  # 30 soal per ujian dari pool 100+ (4 subjects × 25)
             )
             row = self.cursor.fetchone()
             if row:

@@ -1,0 +1,161 @@
+---
+# switch_mm_mode.yml
+#
+# Transitions the multi-master topology between single-writer (stabilization)
+# and multi-writer (true MM) operating modes.
+#
+# Usage:
+#   ansible-playbook playbooks/switch_mm_mode.yml \
+#     -e "topology=mm-ring mm_write_mode=multi-writer" \
+#     --vault-password-file .vault-password
+#
+#   ansible-playbook playbooks/switch_mm_mode.yml \
+#     -e "topology=mm-triangle mm_write_mode=single-writer" \
+#     --vault-password-file .vault-password
+
+- name: Validate parameters
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Assert MM topology
+      ansible.builtin.assert:
+        that:
+          - topology is defined
+          - topology in ['mm-ring', 'mm-triangle']
+        fail_msg: "switch_mm_mode only supports mm-ring and mm-triangle topologies. Got: {{ topology | default('undefined') }}"
+
+    - name: Assert valid mm_write_mode
+      ansible.builtin.assert:
+        that:
+          - mm_write_mode is defined
+          - mm_write_mode in valid_mm_write_modes
+        fail_msg: "Invalid mm_write_mode '{{ mm_write_mode }}'. Valid: {{ valid_mm_write_modes | join(', ') }}"
+
+    - name: Announce mode switch
+      ansible.builtin.debug:
+        msg: >-
+          Switching {{ topology }} from current mode to {{ mm_write_mode }}.
+
+- name: Update topology metric script with new mode
+  hosts: db_nodes
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  tasks:
+    - name: Update topology metric to reflect new write mode
+      ansible.builtin.shell: |
+        curl -s --connect-timeout 3 -X POST \
+          -H "Content-Type: text/plain" \
+          -d "cluster_write_mode{topology=\"{{ topology }}\"} {{ 1 if mm_write_mode == 'multi-writer' else 0 }}" \
+          "http://127.0.0.1:9091/metrics/job/cluster/instance/{{ inventory_hostname }}" 2>/dev/null || true
+      changed_when: false
+      ignore_errors: true
+      tags: [metrics]
+
+- name: Re-deploy HAProxy with new write mode
+  hosts: core
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  handlers:
+    - name: Restart HAProxy
+      ansible.builtin.systemd:
+        name: haproxy
+        state: restarted
+      become: true
+  tasks:
+    - name: Re-template HAProxy configuration with new mm_write_mode
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/loadbalancer/templates/haproxy.cfg.j2"
+        dest: /etc/haproxy/haproxy.cfg
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+      notify: Restart HAProxy
+
+    - name: Validate HAProxy config
+      ansible.builtin.command:
+        cmd: haproxy -c -f /etc/haproxy/haproxy.cfg
+      become: true
+      changed_when: false
+
+    - name: Flush handlers (restart HAProxy)
+      ansible.builtin.meta: flush_handlers
+
+- name: Apply / revert sequence sharding
+  hosts: db_nodes
+  become: true
+  serial: 1
+  vars_files:
+    - ../vault/secrets.yml
+  tasks:
+    - name: Get node index for sequence sharding
+      ansible.builtin.set_fact:
+        node_index: >-
+          {% for node in db_node_list -%}
+            {% if node.name == inventory_hostname -%}
+              {{ loop.index }}
+            {%- endif %}
+          {%- endfor %}
+        total_nodes: "{{ groups['db_nodes'] | length }}"
+
+    - name: Render sequence sharding SQL
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/logical_replication/templates/sequence_sharding.sql.j2"
+        dest: "/tmp/sequence_sharding_{{ inventory_hostname }}.sql"
+        owner: postgres
+        group: postgres
+        mode: "0600"
+      become: true
+      vars:
+        node_name: "{{ inventory_hostname }}"
+        node_index: "{{ node_index }}"
+        total_nodes: "{{ total_nodes }}"
+        _seq_mm_write_mode: "{{ mm_write_mode }}"
+
+    - name: Execute sequence sharding SQL
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} --set ON_ERROR_STOP=1 -f /tmp/sequence_sharding_{{ inventory_hostname }}.sql
+      become: true
+      become_user: postgres
+      changed_when: false
+
+    - name: Clean up SQL file
+      ansible.builtin.file:
+        path: "/tmp/sequence_sharding_{{ inventory_hostname }}.sql"
+        state: absent
+      become: true
+
+- name: Verify cluster health after mode switch
+  hosts: db_nodes
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  tasks:
+    - name: Verify Patroni health
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ patroni_rest_port }}/health"
+        method: GET
+        status_code: [200]
+      register: health_result
+      retries: 3
+      delay: 5
+      until: health_result.status == 200
+
+- name: Display mode switch result
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Show final state
+      ansible.builtin.debug:
+        msg:
+          - "==========================================="
+          - "  MM Mode Switch Complete"
+          - "  Topology: {{ topology }}"
+          - "  New mode: {{ mm_write_mode }}"
+          - "==========================================="
+          - "  single-writer: Write backend pins to one node"
+          - "  multi-writer:  All nodes active; sequences sharded"

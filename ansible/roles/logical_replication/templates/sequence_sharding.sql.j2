@@ -1,0 +1,71 @@
+-- Sequence sharding for Multi-Master topology
+-- Node: {{ node_name }}  |  Node index: {{ node_index }}  |  Total nodes: {{ total_nodes }}
+--
+-- Each node gets a unique increment stride and offset to prevent
+-- primary-key collisions when multiple primaries insert concurrently.
+--   node1: INCREMENT=3, START=1  → 1, 4, 7, 10, ...
+--   node2: INCREMENT=3, START=2  → 2, 5, 8, 11, ...
+--   node3: INCREMENT=3, START=3  → 3, 6, 9, 12, ...
+--
+-- Applied AFTER subscriptions are established so that new rows
+-- replicated from peers use the correct sharded stride.
+--
+-- NOTE: ALTER SEQUENCE does not affect existing rows; it only changes
+--       the behaviour of future nextval() calls.
+--
+-- Skip if multi-writer mode is not active (mm_write_mode != 'multi-writer')
+
+{% if _seq_mm_write_mode == 'multi-writer' %}
+
+-- Collect all sequences owned by serial/bigserial columns in the public schema
+DO $$
+DECLARE
+    seq_record RECORD;
+    inc_val INTEGER := {{ total_nodes }};
+    start_val INTEGER := {{ node_index }};
+BEGIN
+    FOR seq_record IN
+        SELECT c.relname AS seq_name
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind = 'S'              -- sequences only
+          AND n.nspname = 'public'
+        ORDER BY c.relname
+    LOOP
+        EXECUTE format(
+            'ALTER SEQUENCE %I INCREMENT BY %s START WITH %s MINVALUE 1;',
+            seq_record.seq_name, inc_val, start_val
+        );
+        RAISE NOTICE 'Sharded sequence %: INCREMENT=%, START=%',
+            seq_record.seq_name, inc_val, start_val;
+    END LOOP;
+END $$;
+
+-- Also shard the session ID sequence if it uses a sequence-based approach.
+-- TCExam uses VARCHAR session IDs (cpsession_id) so this is informational.
+-- If custom sequences were added for load-testing, they are caught above.
+
+{% else %}
+
+-- single-writer mode: ensure all sequences use INCREMENT BY 1
+-- (cleanup from any prior multi-writer run)
+DO $$
+DECLARE
+    seq_record RECORD;
+BEGIN
+    FOR seq_record IN
+        SELECT c.relname AS seq_name
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind = 'S'
+          AND n.nspname = 'public'
+        ORDER BY c.relname
+    LOOP
+        EXECUTE format(
+            'ALTER SEQUENCE %I INCREMENT BY 1;',
+            seq_record.seq_name
+        );
+    END LOOP;
+END $$;
+
+{% endif %}

@@ -1,130 +1,117 @@
 import { sleep } from 'k6';
-import { randomUser, login } from '../helpers/auth.js';
+import { userForVu, login } from '../helpers/auth.js';
 import {
     listExams,
     startExam,
-    fetchQuestion,
     submitAnswer,
     endExam,
 } from '../helpers/exam.js';
 import { activeSessions } from '../helpers/metrics.js';
 
-const ITERATIONS_PER_SESSION = 20;
-const READ_RATIO = 0.7;   // 70% reads
-const TEST_ID = '1';      // Default exam test ID
+const TEST_ID = '1';
+const START_EXAM_RETRIES = 5;
+const MIN_THINK_TIME = 15;
+const MAX_THINK_TIME = 75;
+const MAX_QUESTION_ERRORS = 5;
+
+function randomThinkTime() {
+    return Math.random() * (MAX_THINK_TIME - MIN_THINK_TIME) + MIN_THINK_TIME;
+}
 
 /**
- * Read-heavy workflow: 70% read (fetch questions) + 30% write (submit answers).
+ * Read-heavy workflow: realistic sequential exam simulation.
  *
- * Flow:
- *   1. Login as a random seeded student
+ * Each VU simulates a student taking a full exam:
+ *   1. Login as deterministic student (one account per VU)
  *   2. List available exams
- *   3. Start an exam session
- *   4. Loop N iterations:
- *      - 70% chance: fetch question (READ)
- *      - 30% chance: submit answer (WRITE)
- *   5. End exam
- *
- * Resilience:
- *   - Each step checks the previous response before proceeding.
- *   - On failure, the VU backs off briefly and bails out instead of
- *     hammering a degraded server with cascading requests.
+ *   3. Start an exam session (with retry for replication lag)
+ *   4. Answer ALL questions sequentially:
+ *      - Parse answer options from current question page
+ *      - Select a random answer
+ *      - Submit answer → advances to next question
+ *      - sleep(random 15s-75s) realistic think time
+ *      - Auto-detect exam end (no more testlogid in response)
+ *   5. End exam (terminate session)
  */
 export function readHeavyWorkflow() {
-    // 1. Pick a random user and login
-    const user = randomUser();
-    const loginRes = login(user.username, user.password);
-    if (loginRes.status !== 200) {
-        sleep(Math.random() * 3 + 2); // back off 2-5s before retry
+    let sessionActive = false;
+
+    const user = userForVu();
+    let loginRes;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        loginRes = login(user.username, user.password);
+        if (loginRes.status === 200) break;
+        sleep((2 ** attempt) * 0.5);
+    }
+    if (!loginRes || loginRes.status !== 200) {
+        sleep(Math.random() * 2 + 1);
         return;
     }
 
-    sleep(Math.random() * 2 + 1); // 1-3s
+    sessionActive = true;
+    activeSessions.add(1);
+    sleep(Math.random() * 2 + 1);
 
-    // 2. List exams
     const listResult = listExams();
     if (listResult.response.status !== 200) {
-        sleep(Math.random() * 2 + 1);
         activeSessions.add(-1);
         return;
     }
-    sleep(Math.random() * 2 + 1);
+    sleep(Math.random() + 0.5);
 
-    // Pick a test ID from the list, or fall back to default
     const testId =
         listResult.testIds.length > 0 ? listResult.testIds[0] : TEST_ID;
 
-    // 3. Start exam — creates test session, returns first question
-    const startResult = startExam(testId);
-    if (startResult.response.status !== 200) {
-        sleep(Math.random() * 2 + 1);
+    let startResult = null;
+    for (let attempt = 0; attempt <= START_EXAM_RETRIES; attempt++) {
+        startResult = startExam(testId);
+        if (startResult.testLogId) break;
+        if (attempt < START_EXAM_RETRIES) {
+            sleep(Math.random() * 2 + 1);
+        }
+    }
+
+    if (!startResult || !startResult.testLogId) {
         activeSessions.add(-1);
         return;
     }
-    sleep(Math.random() * 2 + 1);
+    sleep(Math.random() + 0.5);
 
-    // Track current question state across iterations
     let testLogId = startResult.testLogId;
     let answerIds = startResult.answerIds || [];
     let nextQuestionId = startResult.nextQuestionId || '0';
-
-    // If startExam didn't give us answer IDs, fetch the question page
-    if (!testLogId) {
-        const q = fetchQuestion(testId);
-        if (q.testLogId) testLogId = q.testLogId;
-        answerIds = q.answerIds || [];
-        nextQuestionId = q.nextQuestionId || '0';
-    }
-
-    // 4. Mixed read/write loop
+    let questionCount = 0;
     let consecutiveErrors = 0;
-    for (let i = 0; i < ITERATIONS_PER_SESSION; i++) {
-        const roll = Math.random();
-        let res;
 
-        if (roll < READ_RATIO) {
-            // READ: Fetch question
-            const q = fetchQuestion(testId);
-            res = q.response;
-            if (q.testLogId) testLogId = q.testLogId;
-            if (q.answerIds && q.answerIds.length > 0) answerIds = q.answerIds;
-            if (q.nextQuestionId) nextQuestionId = q.nextQuestionId;
-        } else {
-            // WRITE: Submit a random answer and move to next question
-            if (testLogId) {
-                const result = submitAnswer(testId, testLogId, answerIds, nextQuestionId);
-                res = result.response;
-                if (result.testLogId) testLogId = result.testLogId;
-                if (result.answerIds && result.answerIds.length > 0)
-                    answerIds = result.answerIds;
-                if (result.nextQuestionId) nextQuestionId = result.nextQuestionId;
+    while (testLogId) {
+        questionCount++;
+
+        if (answerIds && answerIds.length > 0) {
+            const result = submitAnswer(testId, testLogId, answerIds, nextQuestionId);
+
+            if (result.response.status === 200 && result.testLogId) {
+                testLogId = result.testLogId;
+                answerIds = result.answerIds || [];
+                nextQuestionId = result.nextQuestionId || '0';
+                consecutiveErrors = 0;
             } else {
-                // No testLogId — fall back to a read
-                const q = fetchQuestion(testId);
-                res = q.response;
-                if (q.testLogId) testLogId = q.testLogId;
-                if (q.answerIds && q.answerIds.length > 0) answerIds = q.answerIds;
-                if (q.nextQuestionId) nextQuestionId = q.nextQuestionId;
-            }
-        }
-
-        // Circuit breaker: if 3 consecutive errors, stop hammering
-        if (res.status !== 200) {
-            consecutiveErrors++;
-            if (consecutiveErrors >= 3) {
-                sleep(Math.random() * 3 + 2);
-                break;
+                consecutiveErrors++;
+                if (consecutiveErrors >= MAX_QUESTION_ERRORS) {
+                    break;
+                }
             }
         } else {
-            consecutiveErrors = 0;
+            testLogId = null;
+            break;
         }
 
-        sleep(Math.random() * 2 + 1); // 1-3s between operations
+        sleep(randomThinkTime());
     }
 
-    // 5. End exam
-    endExam(testId, testLogId);
-    activeSessions.add(-1);
+    if (sessionActive) {
+        endExam(testId, testLogId);
+        activeSessions.add(-1);
+    }
 
     sleep(1);
 }

@@ -314,7 +314,23 @@
       run_once: true
 
     # ----------------------------------------------------------------
-    # Step 11: Apply replication configuration for new topology
+    # Step 11: Ensure database exists BEFORE replication setup
+    # ----------------------------------------------------------------
+    - name: Ensure database exists on all nodes for mm topology
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d postgres --set ON_ERROR_STOP=1 -c "CREATE DATABASE {{ tcexam_db_name }};"
+      become: true
+      become_user: postgres
+      delegate_to: "{{ item.name }}"
+      loop: "{{ db_node_list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      run_once: true
+      ignore_errors: true
+      when: topology in ['mm-ring', 'mm-triangle']
+
+    # ----------------------------------------------------------------
+    # Step 12: Apply replication configuration for new topology
     # ----------------------------------------------------------------
     - name: Apply streaming replication configuration
       include_role:
@@ -324,10 +340,10 @@
     - name: Apply logical replication configuration
       include_role:
         name: logical_replication
-      when: topology == 'multi_master'
+      when: topology in ['mm-ring', 'mm-triangle']
 
     # ----------------------------------------------------------------
-    # Step 11.5: Deploy topology metric script and update metric
+    # Step 13: Deploy topology metric script and update metric
     # ----------------------------------------------------------------
     - name: Template topology metric update script
       ansible.builtin.template:

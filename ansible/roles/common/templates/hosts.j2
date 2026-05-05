@@ -7,7 +7,7 @@
 {% endfor %}
 
 # Core node
-{{ hostvars['core'].node_ip | default('43.134.122.32') }}  core.{{ domain }}  core
+{{ hostvars['core'].node_ip | default('152.42.204.161') }}  core.{{ domain }}  core
 
 # Monitoring node
 {{ hostvars['monitoring'].node_ip | default('165.22.55.50') }}  monitoring.{{ domain }}  monitoring

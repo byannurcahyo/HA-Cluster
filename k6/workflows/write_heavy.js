@@ -1,5 +1,5 @@
 import { sleep } from 'k6';
-import { randomUser, login } from '../helpers/auth.js';
+import { userForVu, login } from '../helpers/auth.js';
 import {
     listExams,
     startExam,
@@ -10,42 +10,46 @@ import {
 import { activeSessions } from '../helpers/metrics.js';
 
 const ITERATIONS_PER_SESSION = 20;
-const READ_RATIO = 0.6;   // 60% reads
-const WRITE_RATIO = 0.4;  // 40% writes
-const TEST_ID = '1';      // Default exam test ID
+const READ_RATIO = 0.6;
+const WRITE_RATIO = 0.4;
+const TEST_ID = '1';
+const START_EXAM_RETRIES = 5;
 
 /**
  * Write-heavy workflow: 60% read + 40% write (aggressive answer submission).
  *
  * Flow:
- *   1. Login as a random seeded student
+ *   1. Login as a deterministic student (one account per VU)
  *   2. List available exams
- *   3. Start an exam session
+ *   3. Start an exam session (with retry)
  *   4. Loop N iterations with aggressive write pace:
  *      - 60% chance: fetch question (READ)
  *      - 40% chance: submit answer (WRITE)
  *   5. End exam
- *
- * Resilience:
- *   - Each step checks the previous response before proceeding.
- *   - On failure, the VU backs off briefly and bails out instead of
- *     hammering a degraded server with cascading requests.
  */
 export function writeHeavyWorkflow() {
-    // 1. Pick a random user and login
-    const user = randomUser();
-    const loginRes = login(user.username, user.password);
-    if (loginRes.status !== 200) {
-        sleep(Math.random() * 3 + 2); // back off 2-5s before retry
+    let sessionActive = false;
+
+    // 1. Login with retry and exponential backoff
+    const user = userForVu();
+    let loginRes;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        loginRes = login(user.username, user.password);
+        if (loginRes.status === 200) break;
+        sleep((2 ** attempt) * 0.5);
+    }
+    if (!loginRes || loginRes.status !== 200) {
+        sleep(Math.random() * 3 + 2);
         return;
     }
 
-    sleep(Math.random() + 0.5); // 0.5-1.5s (faster pace)
+    sessionActive = true;
+    activeSessions.add(1);
+    sleep(Math.random() + 0.5);
 
     // 2. List exams
     const listResult = listExams();
     if (listResult.response.status !== 200) {
-        sleep(Math.random() * 2 + 1);
         activeSessions.add(-1);
         return;
     }
@@ -55,10 +59,17 @@ export function writeHeavyWorkflow() {
     const testId =
         listResult.testIds.length > 0 ? listResult.testIds[0] : TEST_ID;
 
-    // 3. Start exam — creates test session, returns first question
-    const startResult = startExam(testId);
-    if (startResult.response.status !== 200) {
-        sleep(Math.random() * 2 + 1);
+    // 3. Start exam with retry (handles replication lag)
+    let startResult = null;
+    for (let attempt = 0; attempt <= START_EXAM_RETRIES; attempt++) {
+        startResult = startExam(testId);
+        if (startResult.testLogId) break;
+        if (attempt < START_EXAM_RETRIES) {
+            sleep(Math.random() * 2 + 1);
+        }
+    }
+
+    if (!startResult || !startResult.testLogId) {
         activeSessions.add(-1);
         return;
     }
@@ -66,14 +77,8 @@ export function writeHeavyWorkflow() {
 
     // Track current question state across iterations
     let testLogId = startResult.testLogId;
-    let answerIds = [];
-
-    // If startExam didn't give us answer IDs, fetch the question page
-    if (testLogId) {
-        const q = fetchQuestion(testId);
-        if (q.testLogId) testLogId = q.testLogId;
-        answerIds = q.answerIds || [];
-    }
+    let answerIds = startResult.answerIds || [];
+    let nextQuestionId = startResult.nextQuestionId || '0';
 
     // 4. Mixed read/write loop — aggressive write pace
     let consecutiveErrors = 0;
@@ -82,29 +87,28 @@ export function writeHeavyWorkflow() {
         let res;
 
         if (roll < READ_RATIO) {
-            // READ: Fetch question
             const q = fetchQuestion(testId);
             res = q.response;
             if (q.testLogId) testLogId = q.testLogId;
             if (q.answerIds && q.answerIds.length > 0) answerIds = q.answerIds;
+            if (q.nextQuestionId) nextQuestionId = q.nextQuestionId;
         } else {
-            // WRITE: Submit a random answer (aggressive pace)
             if (testLogId) {
-                const result = submitAnswer(testId, testLogId, answerIds);
+                const result = submitAnswer(testId, testLogId, answerIds, nextQuestionId);
                 res = result.response;
                 if (result.testLogId) testLogId = result.testLogId;
                 if (result.answerIds && result.answerIds.length > 0)
                     answerIds = result.answerIds;
+                if (result.nextQuestionId) nextQuestionId = result.nextQuestionId;
             } else {
-                // No testLogId — fall back to a read
                 const q = fetchQuestion(testId);
                 res = q.response;
                 if (q.testLogId) testLogId = q.testLogId;
                 if (q.answerIds && q.answerIds.length > 0) answerIds = q.answerIds;
+                if (q.nextQuestionId) nextQuestionId = q.nextQuestionId;
             }
         }
 
-        // Circuit breaker: if 3 consecutive errors, stop hammering
         if (res.status !== 200) {
             consecutiveErrors++;
             if (consecutiveErrors >= 3) {
@@ -115,13 +119,14 @@ export function writeHeavyWorkflow() {
             consecutiveErrors = 0;
         }
 
-        // Shorter sleep for write-heavy — more aggressive pacing
-        sleep(Math.random() * 1.5 + 0.5); // 0.5-2s between operations
+        sleep(Math.random() * 1.5 + 0.5);
     }
 
-    // 5. End exam
-    endExam(testId, testLogId);
-    activeSessions.add(-1);
+    // 5. End exam (only if we have a valid session)
+    if (sessionActive) {
+        endExam(testId, testLogId);
+        activeSessions.add(-1);
+    }
 
     sleep(0.5);
 }

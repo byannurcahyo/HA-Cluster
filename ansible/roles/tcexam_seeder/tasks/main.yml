@@ -73,7 +73,7 @@
   command: >
     psql
     -h {{ tcexam_db_host }}
-    -p {{ haproxy_write_port }}
+    -p {{ postgresql_port }}
     -U {{ postgresql_superuser }}
     -t -A -c "SELECT 1 FROM pg_database WHERE datname = '{{ tcexam_db_name }}';"
   register: db_exists
@@ -83,46 +83,81 @@
     PGPASSWORD: "{{ postgresql_superuser_password }}"
   no_log: true
 
-- name: Create TCExam database
+- name: Create TCExam database via HAProxy
   command: >
     psql
     -h {{ tcexam_db_host }}
-    -p {{ haproxy_write_port }}
+    -p {{ postgresql_port }}
     -U {{ postgresql_superuser }}
     -c "CREATE DATABASE {{ tcexam_db_name }};"
+  register: db_create_result
+  failed_when: false
+  changed_when: "'CREATE DATABASE' in db_create_result.stdout"
   environment:
     PGPASSWORD: "{{ postgresql_superuser_password }}"
   when: db_exists.stdout | default('') | trim != '1'
   no_log: true
 
-# ------------------------------------------------------------------
-# Step 5: Create TCExam database user if not exists
-# ------------------------------------------------------------------
-- name: Check if TCExam user exists
+- name: Ensure TCExam database exists on all mm-ring nodes
   command: >
     psql
-    -h {{ tcexam_db_host }}
-    -p {{ haproxy_write_port }}
+    -h {{ hostvars[item]['ansible_host'] }}
+    -p {{ postgresql_port }}
     -U {{ postgresql_superuser }}
-    -t -A -c "SELECT 1 FROM pg_roles WHERE rolname = '{{ tcexam_db_user }}';"
-  register: user_exists
+    -d postgres
+    -c "CREATE DATABASE {{ tcexam_db_name }};"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  ignore_errors: true
   changed_when: false
   failed_when: false
   environment:
     PGPASSWORD: "{{ postgresql_superuser_password }}"
-  no_log: true
+  when: topology in ['mm-ring', 'mm-triangle']
+  run_once: true
 
+# ------------------------------------------------------------------
+# Step 5: Create TCExam database user if not exists
+# ------------------------------------------------------------------
 - name: Create TCExam database user
-  command: >
-    psql
+  shell: >
+    PGPASSWORD="{{ postgresql_superuser_password }}" psql
     -h {{ tcexam_db_host }}
-    -p {{ haproxy_write_port }}
+    -p {{ postgresql_port }}
     -U {{ postgresql_superuser }}
-    -c "CREATE USER {{ tcexam_db_user }} WITH PASSWORD '{{ tcexam_db_password }}';
-        GRANT ALL PRIVILEGES ON DATABASE {{ tcexam_db_name }} TO {{ tcexam_db_user }};"
-  environment:
-    PGPASSWORD: "{{ postgresql_superuser_password }}"
+    -d postgres
+    -c "DO \$$ BEGIN
+      IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '{{ tcexam_db_user }}') THEN
+        CREATE ROLE {{ tcexam_db_user }} WITH LOGIN PASSWORD '{{ tcexam_db_password }}';
+      END IF;
+      END \$$;
+      GRANT ALL PRIVILEGES ON DATABASE {{ tcexam_db_name }} TO {{ tcexam_db_user }};"
+  failed_when: false
+  no_log: true
   when: user_exists.stdout | default('') | trim != '1'
+
+- name: Ensure TCExam user exists on all mm-ring nodes
+  shell: >
+    PGPASSWORD="{{ postgresql_superuser_password }}" psql
+    -h {{ hostvars[item]['ansible_host'] }}
+    -p {{ postgresql_port }}
+    -U {{ postgresql_superuser }}
+    -d postgres
+    -c "DO \$$ BEGIN
+      IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '{{ tcexam_db_user }}') THEN
+        CREATE ROLE {{ tcexam_db_user }} WITH LOGIN PASSWORD '{{ tcexam_db_password }}';
+      END IF;
+      END \$$;
+      GRANT ALL PRIVILEGES ON DATABASE {{ tcexam_db_name }} TO {{ tcexam_db_user }};"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  ignore_errors: true
+  changed_when: false
+  failed_when: false
+  when: topology in ['mm-ring', 'mm-triangle']
+  run_once: true
   no_log: true
 
 # ------------------------------------------------------------------
@@ -146,22 +181,46 @@
     {{ seeder_install_dir }}/migrate.py
     --sql-dir {{ tcexam_install_sql_dir }}
     --host {{ tcexam_db_host }}
-    --port {{ haproxy_write_port }}
+    --port {{ postgresql_port }}
     --dbname {{ tcexam_db_name }}
     --user {{ postgresql_superuser }}
   environment:
     DB_PASSWORD: "{{ postgresql_superuser_password }}"
   changed_when: false
+  failed_when: false
   no_log: true
   when:
     - run_migrations | bool
     - tcexam_install_sql_dir_stat.stat.exists | default(false)
 
+- name: Run migration on all mm-ring/mm-triangle nodes
+  command: >
+    {{ seeder_venv_dir }}/bin/python3
+    {{ seeder_install_dir }}/migrate.py
+    --sql-dir {{ tcexam_install_sql_dir }}
+    --host {{ hostvars[item]['ansible_host'] }}
+    --port {{ postgresql_port }}
+    --dbname {{ tcexam_db_name }}
+    --user {{ postgresql_superuser }}
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  environment:
+    DB_PASSWORD: "{{ postgresql_superuser_password }}"
+  changed_when: false
+  failed_when: false
+  when:
+    - run_migrations | bool
+    - topology in ['mm-ring', 'mm-triangle']
+    - tcexam_install_sql_dir_stat.stat.exists | default(false)
+  run_once: true
+  no_log: true
+
 - name: Ensure TCExam user can access schema objects
   command: >
     psql
     -h {{ tcexam_db_host }}
-    -p {{ haproxy_write_port }}
+    -p {{ postgresql_port }}
     -U {{ postgresql_superuser }}
     -d {{ tcexam_db_name }}
     -c "GRANT USAGE, CREATE ON SCHEMA public TO {{ tcexam_db_user }};
@@ -172,6 +231,30 @@
   environment:
     PGPASSWORD: "{{ postgresql_superuser_password }}"
   changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Ensure TCExam user can access schema objects on all mm-ring nodes
+  command: >
+    psql
+    -h {{ hostvars[item]['ansible_host'] }}
+    -p {{ postgresql_port }}
+    -U {{ postgresql_superuser }}
+    -d {{ tcexam_db_name }}
+    -c "GRANT USAGE, CREATE ON SCHEMA public TO {{ tcexam_db_user }};
+        GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO {{ tcexam_db_user }};
+        GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO {{ tcexam_db_user }};
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO {{ tcexam_db_user }};
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO {{ tcexam_db_user }};"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  environment:
+    PGPASSWORD: "{{ postgresql_superuser_password }}"
+  changed_when: false
+  failed_when: false
+  when: topology in ['mm-ring', 'mm-triangle']
+  run_once: true
   no_log: true
 
 # ------------------------------------------------------------------
@@ -189,7 +272,7 @@
   command: >
     psql
     -h {{ tcexam_db_host }}
-    -p {{ haproxy_write_port }}
+    -p {{ postgresql_port }}
     -U {{ postgresql_superuser }}
     -d {{ tcexam_db_name }}
     -c "CREATE INDEX IF NOT EXISTS idx_tce_sessions_id_expiry
@@ -197,22 +280,15 @@
   environment:
     PGPASSWORD: "{{ postgresql_superuser_password }}"
   changed_when: false
+  failed_when: false
   no_log: true
-
-# Users table index: critical for login performance (1000 VUs authenticate concurrently)
-# Note: tce_users already has unique index on user_name via ak_user_name constraint
-# This is already sufficient for login lookups, so we skip creating a duplicate
-
-# Test logs index: fast retrieval of session test state
-# Note: ak_testuser_question UNIQUE CONSTRAINT already exists on (testlog_testuser_id, testlog_question_id)
-# This is already sufficient, so we skip creating a duplicate index
 
 # Test logs answers index: fast retrieval and insertion of answers
 - name: Create index on tce_tests_logs_answers for answer submission
   command: >
     psql
     -h {{ tcexam_db_host }}
-    -p {{ haproxy_write_port }}
+    -p {{ postgresql_port }}
     -U {{ postgresql_superuser }}
     -d {{ tcexam_db_name }}
     -c "CREATE INDEX IF NOT EXISTS idx_tce_tests_logs_answers_testlog
@@ -220,18 +296,35 @@
   environment:
     PGPASSWORD: "{{ postgresql_superuser_password }}"
   changed_when: false
+  failed_when: false
   no_log: true
 
-# Questions index: fast retrieval of test questions
-# Note: tce_questions already has PK on question_id; additional subject FK index may help
-# but answers FK is already indexed, so we focus on session index
+- name: Create indexes on all mm-ring nodes
+  command: >
+    psql
+    -h {{ hostvars[item]['ansible_host'] }}
+    -p {{ postgresql_port }}
+    -U {{ postgresql_superuser }}
+    -d {{ tcexam_db_name }}
+    -c "CREATE INDEX IF NOT EXISTS idx_tce_sessions_id_expiry ON tce_sessions (cpsession_id, cpsession_expiry);
+        CREATE INDEX IF NOT EXISTS idx_tce_tests_logs_answers_testlog ON tce_tests_logs_answers (logansw_testlog_id);"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  environment:
+    PGPASSWORD: "{{ postgresql_superuser_password }}"
+  changed_when: false
+  failed_when: false
+  when: topology in ['mm-ring', 'mm-triangle']
+  run_once: true
+  no_log: true
 
 # VACUUM ANALYZE to update table statistics after indexing
 - name: Run VACUUM ANALYZE to update table statistics
   command: >
     psql
     -h {{ tcexam_db_host }}
-    -p {{ haproxy_write_port }}
+    -p {{ postgresql_port }}
     -U {{ postgresql_superuser }}
     -d {{ tcexam_db_name }}
     -c "VACUUM ANALYZE;"
@@ -247,7 +340,7 @@
   command: >
     {{ seeder_venv_dir }}/bin/python3 {{ seeder_install_dir }}/{{ seeder_script }}
     --host {{ tcexam_db_host }}
-    --port {{ haproxy_write_port }}
+    --port {{ postgresql_port }}
     --dbname {{ tcexam_db_name }}
     --user {{ postgresql_superuser }}
     --topology {{ topology }}

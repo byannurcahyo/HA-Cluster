@@ -65,6 +65,20 @@ function F_db_get_read_connection() {
 }
 
 /**
+ * Table names that require read-after-write consistency —
+ * SELECTs on these tables MUST be routed to the write backend
+ * to guarantee immediate visibility of the session/data after creation.
+ */
+$GLOBALS['tce_critical_tables'] = [
+    'tce_sessions',
+    'tce_tests_logs',
+    'tce_tests_logs_answers',
+    'tce_tests_users',
+    'tce_users',
+    'tce_testuser_stat',
+];
+
+/**
  * Determine if a query is a read-only SELECT query.
  * 
  * @param string $sql The SQL query to analyze
@@ -90,6 +104,14 @@ function F_is_read_query($sql) {
             strpos($sql_upper, 'FOR SHARE') !== false ||
             strpos($sql_upper, 'FOR NO KEY UPDATE') !== false) {
             return false;
+        }
+        
+        // Route SELECTs on critical session/log tables through write backend
+        // to guarantee read-after-write consistency across all topologies
+        foreach ($GLOBALS['tce_critical_tables'] as $critical_table) {
+            if (stripos($sql_upper, $critical_table) !== false) {
+                return false;
+            }
         }
     }
     

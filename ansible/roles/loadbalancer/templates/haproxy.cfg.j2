@@ -39,6 +39,7 @@ frontend pg_read_frontend
     default_backend pg_read_backend
 
 backend pg_write_backend
+{% set mm_writer = mm_primary_writer_node if (mm_primary_writer_node is defined and mm_primary_writer_node in groups['db_nodes']) else groups['db_nodes'][0] %}
     option httpchk
 {% if topology in ['ms-ring', 'ms-triangle'] %}
     http-check send meth GET uri /primary
@@ -48,7 +49,11 @@ backend pg_write_backend
     http-check expect status 200
     default-server inter {{ haproxy_check_interval }}ms fall {{ haproxy_check_fall }} rise {{ haproxy_check_rise }} on-marked-down shutdown-sessions
 {% for node in groups['db_nodes'] %}
+{% if topology in ['mm-ring', 'mm-triangle'] and mm_write_mode == 'single-writer' and node != mm_writer %}
+    server {{ node }} {{ hostvars[node].ansible_host }}:{{ postgresql_port }} maxconn {{ haproxy_server_maxconn }} check port {{ patroni_rest_port }} backup
+{% else %}
     server {{ node }} {{ hostvars[node].ansible_host }}:{{ postgresql_port }} maxconn {{ haproxy_server_maxconn }} check port {{ patroni_rest_port }}
+{% endif %}
 {% endfor %}
 
 backend pg_read_backend

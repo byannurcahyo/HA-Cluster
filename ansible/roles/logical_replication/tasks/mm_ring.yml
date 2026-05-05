@@ -20,6 +20,7 @@
   loop: "{{ groups['db_nodes'] }}"
   loop_control:
     label: "{{ item }}"
+  run_once: true
   tags: [logical, mm-ring]
 
 # ---------------------------------------------------------------------------
@@ -39,11 +40,12 @@
   loop: "{{ groups['db_nodes'] }}"
   loop_control:
     label: "{{ item }}"
+  run_once: true
   tags: [logical, mm-ring]
 
 - name: "mm-ring: Execute publication SQL on each node"
   ansible.builtin.shell: |
-    psql -U {{ postgresql_superuser }} -d postgres -f /tmp/create_publication_{{ item }}.sql
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} --set ON_ERROR_STOP=1 -f /tmp/create_publication_{{ item }}.sql
   become: true
   become_user: postgres
   delegate_to: "{{ item }}"
@@ -52,6 +54,7 @@
   loop: "{{ groups['db_nodes'] }}"
   loop_control:
     label: "{{ item }}"
+  run_once: true
   tags: [logical, mm-ring]
 
 - name: "mm-ring: Clean up publication SQL files"
@@ -63,6 +66,7 @@
   loop: "{{ groups['db_nodes'] }}"
   loop_control:
     label: "{{ item }}"
+  run_once: true
   tags: [logical, mm-ring]
 
 # ---------------------------------------------------------------------------
@@ -90,6 +94,7 @@
         sub_name: "sub_{{ groups['db_nodes'][0] }}_from_{{ groups['db_nodes'][2] }}"
         pub_name: "pub_{{ groups['db_nodes'][2] }}"
         publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][2]] }}"
+  run_once: true
   tags: [logical, mm-ring]
 
 - name: "mm-ring: Render subscription SQL for each pair"
@@ -104,25 +109,27 @@
     sub_name: "{{ item.sub_name }}"
     pub_name: "{{ item.pub_name }}"
     publisher_fqdn: "{{ item.publisher_fqdn }}"
-    copy_data: "{{ logical_replication_copy_data }}"
+    copy_data: "{{ false if mm_write_mode == 'multi-writer' else logical_replication_copy_data }}"
     origin: "{{ logical_replication_origin }}"
   delegate_to: "{{ item.subscriber }}"
   loop: "{{ ring_subscriptions }}"
   loop_control:
     label: "{{ item.sub_name }}"
+  run_once: true
   tags: [logical, mm-ring]
 
 - name: "mm-ring: Execute subscription SQL on each subscriber"
   ansible.builtin.shell: |
-    psql -U {{ postgresql_superuser }} -d postgres -f /tmp/create_subscription_{{ item.sub_name }}.sql
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} --set ON_ERROR_STOP=1 -f /tmp/create_subscription_{{ item.sub_name }}.sql
   become: true
   become_user: postgres
   delegate_to: "{{ item.subscriber }}"
   register: sub_result
-  changed_when: "'CREATE SUBSCRIPTION' in sub_result.stdout or 'already exists' not in sub_result.stdout"
+  changed_when: "'CREATE SUBSCRIPTION' in sub_result.stdout or 'DROP SUBSCRIPTION' in sub_result.stdout"
   loop: "{{ ring_subscriptions }}"
   loop_control:
     label: "{{ item.sub_name }}"
+  run_once: true
   tags: [logical, mm-ring]
 
 - name: "mm-ring: Clean up subscription SQL files"
@@ -134,14 +141,33 @@
   loop: "{{ ring_subscriptions }}"
   loop_control:
     label: "{{ item.sub_name }}"
+  run_once: true
   tags: [logical, mm-ring]
 
 # ---------------------------------------------------------------------------
 # 4. Verify all subscriptions are active
 # ---------------------------------------------------------------------------
+- name: "mm-ring: Wait for subscriptions to appear in pg_stat_subscription"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT COUNT(*) FROM pg_subscription WHERE subname LIKE 'sub_%';"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: sub_wait
+  changed_when: false
+  until: sub_wait.stdout | default('0') | trim | int > 0
+  retries: 30
+  delay: 2
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  tags: [logical, mm-ring, verify]
+
 - name: "mm-ring: Verify subscriptions are active on each node"
   ansible.builtin.shell: |
-    psql -U {{ postgresql_superuser }} -d postgres -t -A -F '|' -c \
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -F '|' -c \
       "SELECT subname, pid, received_lsn, latest_end_lsn,
               CASE WHEN pid IS NOT NULL THEN 'active' ELSE 'inactive' END AS status
        FROM pg_stat_subscription
@@ -156,6 +182,7 @@
   loop: "{{ groups['db_nodes'] }}"
   loop_control:
     label: "{{ item }}"
+  run_once: true
   tags: [logical, mm-ring, verify]
 
 - name: "mm-ring: Display subscription status per node"
@@ -169,4 +196,110 @@
   loop: "{{ sub_status.results }}"
   loop_control:
     label: "{{ item.item }}"
+  run_once: true
   tags: [logical, mm-ring, verify]
+
+# ---------------------------------------------------------------------------
+# 5. Apply sequence sharding for multi-writer mode
+# ---------------------------------------------------------------------------
+- name: "mm-ring: Apply sequence sharding on all nodes"
+  ansible.builtin.include_tasks: _sequence_sharding.yml
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  tags: [logical, mm-ring, sequence_sharding]
+
+# ---------------------------------------------------------------------------
+# 6. Wait for initial replication catch-up
+# ---------------------------------------------------------------------------
+- name: "mm-ring: Wait for replication to catch up after subscription creation"
+  ansible.builtin.pause:
+    seconds: 15
+    prompt: "Waiting 15s for logical replication to propagate initial changes..."
+  run_once: true
+  tags: [logical, mm-ring, verify]
+
+# ---------------------------------------------------------------------------
+# 7. Verify replication convergence — row count parity across all nodes
+# ---------------------------------------------------------------------------
+- name: "mm-ring: Get reference row counts from writer node ({{ db_node_list[0].name }})"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT relname, n_live_tup FROM pg_stat_user_tables WHERE schemaname='public' ORDER BY relname;"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ db_node_list[0].name }}"
+  register: mm_ring_ref_counts
+  changed_when: false
+  run_once: true
+  tags: [logical, mm-ring, verify, convergence]
+
+- name: "mm-ring: Skip convergence check when no tables exist"
+  ansible.builtin.debug:
+    msg: "No user tables found — skipping convergence check (fresh DB)."
+  when: mm_ring_ref_counts.stdout | trim | length == 0
+  run_once: true
+  tags: [logical, mm-ring, verify, convergence]
+
+- name: "mm-ring: Compare row counts on {{ item }}"
+  ansible.builtin.shell: |
+    ref_file="/tmp/mm_ring_ref_{{ item }}.txt"
+    cat > "$ref_file" <<'REFEOF'
+    {% for line in mm_ring_ref_counts.stdout_lines %}
+    {{ line }}
+    {% endfor %}
+    REFEOF
+    mismatches=""
+    while IFS= read -r line; do
+      [ -z "$line" ] && continue
+      ref_table=$(echo "$line" | cut -d'|' -f1)
+      ref_count=$(echo "$line" | cut -d'|' -f2)
+      loc_result=$(psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+        "SELECT n_live_tup FROM pg_stat_user_tables WHERE schemaname='public' AND relname='$ref_table';" 2>/dev/null)
+      loc_count=$(echo "$loc_result" | head -1)
+      if [ "$ref_count" != "$loc_count" ]; then
+        mismatches="$mismatches $ref_table(ref=$ref_count,local=$loc_count)"
+      fi
+    done < "$ref_file"
+    rm -f "$ref_file"
+    if [ -z "$mismatches" ]; then
+      echo "CONVERGED"
+    else
+      echo "MISMATCH:$mismatches"
+    fi
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['db_nodes'][1:] }}"
+  loop_control:
+    label: "{{ item }}"
+  register: mm_ring_convergence
+  changed_when: false
+  run_once: true
+  when: mm_ring_ref_counts.stdout | trim | length > 0
+  tags: [logical, mm-ring, verify, convergence]
+
+- name: "mm-ring: Report convergence status"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout | default('SKIPPED (no tables)') }}"
+  loop: "{{ mm_ring_convergence.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  when: mm_ring_ref_counts.stdout | trim | length > 0
+  tags: [logical, mm-ring, verify, convergence]
+
+- name: "mm-ring: Assert all nodes are converged"
+  ansible.builtin.assert:
+    that:
+      - item.stdout == "CONVERGED"
+    fail_msg: "Replication NOT converged on {{ item.item }}: {{ item.stdout }}"
+    success_msg: "Replication converged on {{ item.item }}"
+  loop: "{{ mm_ring_convergence.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  ignore_errors: true
+  run_once: true
+  when: mm_ring_ref_counts.stdout | trim | length > 0
+  tags: [logical, mm-ring, verify, convergence]

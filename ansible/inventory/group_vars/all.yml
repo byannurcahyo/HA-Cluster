@@ -31,6 +31,19 @@ valid_topologies:
   - "mm-ring"
   - "mm-triangle"
 
+# --- Multi-Master Write Strategy ---
+# Temporary stabilization mode for mm topologies:
+# - single-writer: Write backend pins to one preferred node (others backup).
+# - multi-writer:  Write backend load-balances across all writable primaries.
+#
+# Default is single-writer for stabilization, then switch to multi-writer
+# after convergence checks pass.
+mm_write_mode: "single-writer"
+valid_mm_write_modes:
+  - "single-writer"
+  - "multi-writer"
+mm_primary_writer_node: "node1"
+
 # --- PostgreSQL Configuration ---
 # PostgreSQL 17 adalah versi terbaru saat skripsi ini dibuat (rilis Sept 2024).
 # Saya pilih versi 17 karena:

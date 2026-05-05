@@ -1,0 +1,48 @@
+---
+# _sequence_sharding.yml
+# Applies sequence sharding for multi-master topology to prevent PK collisions.
+# Each node gets INCREMENT=3, START=n (n=1,2,3) when mm_write_mode=multi-writer.
+# Resets to INCREMENT=1 when mm_write_mode=single-writer.
+
+- name: "Get node index for sequence sharding"
+  ansible.builtin.set_fact:
+    node_index: >-
+      {% for node in db_node_list -%}
+        {% if node.name == inventory_hostname -%}
+          {{ loop.index }}
+        {%- endif %}
+      {%- endfor %}
+    total_nodes: "{{ groups['db_nodes'] | length }}"
+  run_once: false
+  tags: [logical, sequence_sharding]
+
+- name: "Render sequence sharding SQL for {{ inventory_hostname }}"
+  ansible.builtin.template:
+    src: sequence_sharding.sql.j2
+    dest: "/tmp/sequence_sharding_{{ inventory_hostname }}.sql"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  become: true
+  vars:
+    node_name: "{{ inventory_hostname }}"
+    node_index: "{{ node_index }}"
+    total_nodes: "{{ total_nodes }}"
+    _seq_mm_write_mode: "{{ mm_write_mode | default('single-writer') }}"
+  tags: [logical, sequence_sharding]
+
+- name: "Execute sequence sharding SQL on {{ inventory_hostname }}"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} --set ON_ERROR_STOP=1 -f /tmp/sequence_sharding_{{ inventory_hostname }}.sql
+  become: true
+  become_user: postgres
+  register: seq_result
+  changed_when: "'ALTER SEQUENCE' in seq_result.stderr or 'Sharded sequence' in seq_result.stderr"
+  tags: [logical, sequence_sharding]
+
+- name: "Clean up sequence sharding SQL"
+  ansible.builtin.file:
+    path: "/tmp/sequence_sharding_{{ inventory_hostname }}.sql"
+    state: absent
+  become: true
+  tags: [logical, sequence_sharding]

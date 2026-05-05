@@ -1,7 +1,8 @@
 ---
 # =============================================================================
-# Core Host Variables
+# Core Host Variables (152.42.204.161 - 4 core, 8GB RAM)
 # =============================================================================
+# Optimized for larger spec compared to previous core (2 core, 4GB RAM)
 # NOTE: Replace vault-encrypted values with actual encrypted strings using:
 #   ansible-vault encrypt_string --vault-password-file .vault-password 'PASSWORD' --name 'var_name'
 
@@ -14,3 +15,60 @@ ansible_become_password: !vault |
   6631666136333836350a336537623535643262373532653338633834333232383262363735323032
   6561
 ansible_ssh_private_key_file: ~/.ssh/id_ed25519
+
+# ── TCExam Tuning for 4 Core / 8GB RAM ──
+# UPDATED for Better Load Test Performance
+# 
+# Issue found: At 1000 VUs, timeouts occur due to:
+# 1. PgBouncer pool too small (75 connections, need 150+)
+# 2. PHP-FPM workers insufficient for sustained high concurrency
+# 3. Database query queue builds up
+#
+# Optimization Strategy:
+# - Increase PHP-FPM max_children from 160 → 200 (25% more capacity)
+# - Change from dynamic to static PM (avoid spawn/kill overhead)
+# - Keep all workers alive during load test (faster response)
+# - Memory est: 200 workers @ 35-40MB = 7-8GB (acceptable with 8GB RAM)
+#
+# Note: This is MORE aggressive than previous 160,
+# but still within 8GB budget and necessary for 1000 VU baseline
+tcexam_fpm_pm: "static"
+tcexam_fpm_max_children: 200
+tcexam_fpm_max_requests: 10000
+tcexam_fpm_listen_backlog: 4096
+
+# PHP performance tuning
+tcexam_php_memory_limit: "256M"
+tcexam_php_max_execution_time: 60
+tcexam_php_max_input_time: 60
+tcexam_php_opcache_enable: 1
+tcexam_php_opcache_memory: 256
+tcexam_php_opcache_max_files: 10000
+tcexam_php_opcache_validate_timestamps: 0
+
+# Nginx worker connections for 4 cores
+tcexam_nginx_worker_connections: 4096
+
+# ── PgBouncer Tuning for 4 Core / 8GB RAM ──
+# With 200 static PHP-FPM workers, each can open write + read connections.
+# Pool must be large enough to avoid queueing under sustained 1000 VU load.
+# PgBouncer -> HAProxy -> PG: pool_size is the bottleneck
+pgbouncer_max_client_conn: 1000
+pgbouncer_default_pool_size: 100
+pgbouncer_min_pool_size: 20
+pgbouncer_reserve_pool_size: 50
+pgbouncer_reserve_pool_timeout: 2
+
+# ── HAProxy Tuning for 4 Core / 8GB RAM ──
+# Increase connection limits to handle higher throughput on new spec
+# Previous: maxconn 4096, server_maxconn 400
+# New: maxconn 8192, server_maxconn 600 (1.5x increase to utilize 4 cores better)
+haproxy_maxconn: 8192
+haproxy_server_maxconn: 600
+haproxy_connect_timeout: 5000
+haproxy_client_timeout: 60000
+haproxy_server_timeout: 60000
+haproxy_queue_timeout: 15000
+haproxy_check_interval: 3000
+haproxy_check_fall: 3
+haproxy_check_rise: 2

@@ -21,14 +21,21 @@ haproxy_check_rise: 2
 # --- PgBouncer ---
 # Connection pooler sitting between PHP-FPM and HAProxy
 # Reduces PostgreSQL connection overhead and enables R/W splitting
+#
+# Pool sizing for 200 PHP-FPM workers (static) with 2 databases (write + read):
+# - 200 workers can open up to 400 client connections (write + read per request)
+# - default_pool_size=100: 100 actual PG connections per database alias
+# - min_pool_size=20: keep 20 warm connections ready (avoid cold start)
+# - reserve_pool_size=50: burst capacity when pool exhausted
+# - max_client_conn=1000: headroom for 200 workers × 2 databases + overhead
 pgbouncer_listen_addr: "127.0.0.1"
 pgbouncer_listen_port: 6432
 pgbouncer_pool_mode: "transaction"
-pgbouncer_max_client_conn: 500
-pgbouncer_default_pool_size: 50
-pgbouncer_min_pool_size: 10
-pgbouncer_reserve_pool_size: 25
-pgbouncer_reserve_pool_timeout: 3
+pgbouncer_max_client_conn: 1000
+pgbouncer_default_pool_size: 100
+pgbouncer_min_pool_size: 20
+pgbouncer_reserve_pool_size: 50
+pgbouncer_reserve_pool_timeout: 2
 pgbouncer_query_wait_timeout: 120
 
 # --- Prometheus ---
@@ -46,6 +53,15 @@ grafana_provisioning_dir: "/etc/grafana/provisioning"
 
 # --- TCExam ---
 tcexam_server_name: "core.{{ domain }}"
+
+# --- Read/Write Splitting Policy ---
+# MS topologies: R/W splitting is safe (streaming replication lag ~ms)
+# MM topologies: R/W splitting is DISABLED because logical replication
+#   has non-deterministic propagation delay. A SELECT on tce_sessions
+#   or tce_tests_logs routed to another node may miss data just written
+#   on the writer node. All queries go to the write backend (port 5000)
+#   for MM topologies to guarantee read-after-write consistency.
+tcexam_enable_rw_splitting: "{{ false if topology in ['mm-ring', 'mm-triangle'] else true }}"
 
 # --- Firewall ports for core node ---
 core_firewall_ports:

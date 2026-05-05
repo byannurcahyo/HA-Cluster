@@ -42,12 +42,20 @@ bootstrap:
         max_worker_processes: 10
         max_logical_replication_workers: {% if topology in ['mm-ring', 'mm-triangle'] %}10{% else %}4{% endif %}
 
+        max_sync_workers_per_subscription: 4
+        logical_decoding_work_mem: "128MB"
+
         track_commit_timestamp: {% if topology in ['mm-ring', 'mm-triangle'] %}"on"{% else %}"off"{% endif %}
 
         wal_log_hints: "on"
+        wal_sender_timeout: "10s"
+        wal_receiver_timeout: "10s"
+
         shared_buffers: "512MB"
         work_mem: "16MB"
-        effective_cache_size: "2GB"
+        effective_cache_size: "3GB"
+        random_page_cost: 1.1
+        effective_io_concurrency: 200
 
   initdb:
     - encoding: UTF8
@@ -86,6 +94,7 @@ postgresql:
       password: "{{ patroni_rewind_password }}"
   parameters:
     unix_socket_directories: '/var/run/postgresql'
+    huge_pages: try
   use_pg_rewind: true
 
 tags:

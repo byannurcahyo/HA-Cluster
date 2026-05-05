@@ -1,23 +1,28 @@
 import { readHeavyWorkflow } from '../workflows/read_heavy.js';
 import { globalThresholds } from '../thresholds.js';
 
+const vus = parseInt(__ENV.VUS || '1000', 10);
+const rampUpMin = Math.min(10, Math.max(2, Math.ceil(vus / 100)));
+const rampDownMin = 5;
+const sustainedMin = 50 - rampUpMin - rampDownMin;
+
 export const options = {
     scenarios: {
         baseline: {
             executor: 'ramping-vus',
             startVUs: 0,
             stages: [
-                { duration: '10m', target: 1000 },  // Ramp up
-                { duration: '30m', target: 1000 },  // Sustained load
-                { duration: '5m', target: 0 },      // Ramp down
+                { duration: `${rampUpMin}m`, target: vus },
+                { duration: `${sustainedMin}m`, target: vus },
+                { duration: `${rampDownMin}m`, target: 0 },
             ],
             gracefulRampDown: '30s',
         },
     },
     thresholds: Object.assign({}, globalThresholds, {
-        http_req_duration: ['p(95)<1000'],   // p95 < 1s
-        http_req_failed: ['rate<0.005'],     // < 0.5% failure
-        error_rate: ['rate<0.005'],          // < 0.5% custom error rate
+        http_req_duration: ['p(95)<1000'],
+        http_req_failed: ['rate<0.005'],
+        error_rate: ['rate<0.005'],
     }),
 };
 
