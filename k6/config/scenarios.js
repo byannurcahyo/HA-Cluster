@@ -1,5 +1,3 @@
-// Scenario configuration objects for K6 load tests
-
 const _bVus = parseInt(typeof __ENV !== 'undefined' ? (__ENV.VUS || '1000') : '1000', 10);
 const _bRampUp = Math.min(10, Math.max(2, Math.ceil(_bVus / 100)));
 const _bSustained = 50 - _bRampUp - 5;
@@ -17,16 +15,35 @@ export const baselineScenario = {
     },
 };
 
+const _fVus = parseInt(typeof __ENV !== 'undefined' ? (__ENV.VUS || '1000') : '1000', 10);
+const _fRampUp = Math.min(10, Math.max(3, Math.ceil(_fVus / 200)));
+const _fSustained = 45 - _fRampUp - 5;
+
 export const failoverScenario = {
     failover_load: {
         executor: 'ramping-vus',
         startVUs: 0,
         stages: [
-            { duration: '5m', target: 1000 },   // Ramp up
-            { duration: '35m', target: 1000 },   // Sustained — inject failure at ~t=20m
-            { duration: '5m', target: 0 },       // Ramp down
+            { duration: `${_fRampUp}m`, target: _fVus },
+            { duration: `${_fSustained}m`, target: _fVus },
+            { duration: '5m', target: 0 },
         ],
         gracefulRampDown: '30s',
+    },
+};
+
+const _fsVus = parseInt(typeof __ENV !== 'undefined' ? (__ENV.VUS || '200') : '200', 10);
+
+export const failoverSmokeScenario = {
+    failover_smoke: {
+        executor: 'ramping-vus',
+        startVUs: 0,
+        stages: [
+            { duration: '30s', target: _fsVus },
+            { duration: '9m', target: _fsVus },
+            { duration: '30s', target: 0 },
+        ],
+        gracefulRampDown: '10s',
     },
 };
 
@@ -52,6 +69,7 @@ export const stressScenario = {
 export const scenarios = {
     baseline: baselineScenario,
     failover: failoverScenario,
+    'failover-smoke': failoverSmokeScenario,
     stress: stressScenario,
 };
 

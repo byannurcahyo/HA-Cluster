@@ -1,12 +1,18 @@
+import { textSummary } from 'https://jslib.k6.io/k6-utils/1.4.0/index.js';
 import { readHeavyWorkflow } from '../workflows/read_heavy.js';
 import { writeHeavyWorkflow } from '../workflows/write_heavy.js';
 import { failoverRTO, errorRate } from '../helpers/metrics.js';
 import { globalThresholds } from '../thresholds.js';
 
-// Track failover timing at the module level
 let firstErrorTimestamp = null;
 let firstRecoveryTimestamp = null;
 let inErrorState = false;
+
+const vus = parseInt(__ENV.VUS || '1000', 10);
+const totalDuration = 45;
+const rampUpMin = Math.min(10, Math.max(3, Math.ceil(vus / 200)));
+const rampDownMin = 5;
+const sustainedMin = totalDuration - rampUpMin - rampDownMin;
 
 export const options = {
     scenarios: {
@@ -14,37 +20,24 @@ export const options = {
             executor: 'ramping-vus',
             startVUs: 0,
             stages: [
-                { duration: '5m', target: 1000 },   // Ramp up
-                { duration: '35m', target: 1000 },   // Sustained — inject failure at ~t=20m
-                { duration: '5m', target: 0 },       // Ramp down
+                { duration: `${rampUpMin}m`, target: vus },
+                { duration: `${sustainedMin}m`, target: vus },
+                { duration: `${rampDownMin}m`, target: 0 },
             ],
             gracefulRampDown: '30s',
         },
     },
     thresholds: Object.assign({}, globalThresholds, {
-        http_req_duration: ['p(95)<2000'],       // Relaxed during failover
-        http_req_failed: ['rate<0.05'],          // Allow up to 5% during failover
+        http_req_duration: ['p(95)<2000'],
+        http_req_failed: ['rate<0.05'],
         error_rate: ['rate<0.05'],
-        failover_rto_seconds: ['p(95)<30'],      // RTO must be under 30 seconds
+        failover_rto_seconds: ['p(95)<30'],
     }),
 };
 
-/**
- * Failover scenario: sustained load with failure injection at ~t=20min.
- *
- * Instructions:
- *   1. Start this test: k6 run scenarios/failover.js
- *   2. At approximately t=20 minutes, inject a failure:
- *      - Kill primary DB node, or
- *      - docker stop <primary-container>, or
- *      - Network partition via iptables
- *   3. The test will detect errors and track recovery timing.
- *   4. The failover_rto_seconds metric shows the recovery time.
- */
 export default function () {
     const startTime = Date.now();
 
-    // Alternate between read-heavy and write-heavy to stress both paths
     if (Math.random() < 0.7) {
         readHeavyWorkflow();
     } else {
@@ -54,16 +47,6 @@ export default function () {
     const endTime = Date.now();
     const iterationDuration = (endTime - startTime) / 1000;
 
-    // Detect error state transitions for RTO calculation
-    // Note: K6 doesn't expose per-request error state inline easily,
-    // so RTO is tracked via the error_rate metric and manual observation.
-    // For precise RTO, correlate timestamps from the JSON output:
-    //   - First timestamp where error_rate spikes = failure start
-    //   - First timestamp where error_rate returns to 0 = recovery
-    //   - RTO = recovery - failure start
-
-    // Record iteration duration as a proxy for health monitoring
-    // Abnormally long iterations (>10s) indicate degraded state
     if (iterationDuration > 10) {
         if (!inErrorState) {
             inErrorState = true;
@@ -81,11 +64,16 @@ export default function () {
 
 export function handleSummary(data) {
     const rtoData = data.metrics.failover_rto_seconds;
-    const summary = {
+    const failoverSummary = {
         failover: {
-            rto_p95: rtoData ? rtoData.values['p(95)'] : 'N/A',
-            rto_avg: rtoData ? rtoData.values.avg : 'N/A',
-            rto_max: rtoData ? rtoData.values.max : 'N/A',
+            vus: vus,
+            duration_total_min: totalDuration,
+            ramp_up_min: rampUpMin,
+            sustained_min: sustainedMin,
+            ramp_down_min: rampDownMin,
+            rto_p95: rtoData && rtoData.values.count > 0 ? rtoData.values['p(95)'].toFixed(2) + 's' : 'N/A',
+            rto_avg: rtoData && rtoData.values.count > 0 ? rtoData.values.avg.toFixed(2) + 's' : 'N/A',
+            rto_max: rtoData && rtoData.values.count > 0 ? rtoData.values.max.toFixed(2) + 's' : 'N/A',
             first_error: firstErrorTimestamp
                 ? new Date(firstErrorTimestamp).toISOString()
                 : 'No errors detected',
@@ -96,6 +84,8 @@ export function handleSummary(data) {
     };
 
     return {
-        stdout: JSON.stringify(summary, null, 2) + '\n',
+        stdout: textSummary(data, { indent: ' ', enableColors: true }) +
+            '\n\n' + '█ FAILOVER RESULTS\n\n' +
+            JSON.stringify(failoverSummary, null, 2) + '\n',
     };
 }

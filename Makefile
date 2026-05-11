@@ -2,15 +2,16 @@
 # PostgreSQL Cluster Topology Evaluation — Makefile
 # =============================================================================
 # Usage:
-#   make deploy TOPOLOGY=ms-ring
-#   make switch TOPOLOGY=ms-triangle
 #   make test TOPOLOGY=ms-ring SCENARIO=baseline VUS=1000
+#   make test TOPOLOGY=ms-ring SCENARIO=smoke
+#   make test TOPOLOGY=ms-ring SCENARIO=failover VUS=1000 INJECT_AT=20
+#   make test TOPOLOGY=ms-ring SCENARIO=failover-smoke
 
-.PHONY: deploy deploy-db deploy-monitoring deploy-app switch seed verify reset clean-testdata test report help
+.PHONY: deploy deploy-db deploy-monitoring deploy-app switch seed verify reset clean-testdata test report help failover-inject failover-monitor consistency-check status mm-mode lint ping
 
 TOPOLOGY ?= ms-ring
 SCENARIO ?= baseline
-VUS ?= 1000
+INJECT_NODE ?= auto
 K6_ARGS ?=
 VAULT_ARGS = --vault-password-file .vault-password
 ANSIBLE_DIR = ansible
@@ -43,8 +44,8 @@ verify: ## Verify cluster health
 reset: ## Full reset and re-init topology
 	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/reset_topology.yml -e "topology=$(TOPOLOGY)" $(VAULT_ARGS)
 
-test: clean-testdata ## Run K6 load test. Baseline: make test VUS=1000 (50m total, 30 soal, think 15-75s)
-	cd k6 && ./run.sh --topology $(TOPOLOGY) --scenario $(SCENARIO) --vus $(VUS) $(K6_ARGS)
+test: clean-testdata ## Run K6 load test. make test SCENARIO=failover VUS=1000 INJECT_AT=20
+	cd k6 && ./run.sh --topology $(TOPOLOGY) --scenario $(SCENARIO) $(if $(VUS),--vus $(VUS)) --inject-at "$(INJECT_AT)" --inject-node $(INJECT_NODE) $(K6_ARGS)
 
 clean-testdata: ## Truncate leftover test sessions/logs from previous runs
 	ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no root@152.42.204.161 \
@@ -57,14 +58,14 @@ clean-alldata: ## ⚠️  DANGEROUS: Reset ALL test data including pre-registrat
 report: ## Generate analysis report
 	./venv_reporting/bin/python3 -m scripts.reporting.main --topology $(TOPOLOGY)
 
-failover-inject: ## Inject failure on primary
-	cd scripts/failover && bash inject_failure.sh node1
+failover-inject: ## Inject failure on node (default: node1). make failover-inject INJECT_NODE=node2
+	cd scripts/failover && bash inject_failure.sh $(INJECT_NODE)
 
 failover-monitor: ## Monitor for recovery and record RTO
 	cd scripts/failover && bash record_rto.sh $$(date +%s)
 
 consistency-check: ## Check data consistency across nodes
-	cd scripts/failover && python3 verify_consistency.py
+	cd scripts/failover && ../../venv_reporting/bin/python3 verify_consistency.py
 
 status: ## Quick cluster status
 	cd scripts/utils && bash cluster_status.sh
