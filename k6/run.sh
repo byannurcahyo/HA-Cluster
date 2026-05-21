@@ -131,7 +131,7 @@ if [[ -n "$INJECT_AT" ]] && [[ "$SCENARIO" =~ ^failover ]]; then
     echo ">>>   Will auto-detect current primary, then stop it at t=${INJECT_AT}m"
     echo ">>>   Will auto-detect recovery and record RTO"
     echo ">>>   Will auto-restore all nodes after test completes"
-    bash "${SCRIPT_DIR}/../scripts/failover/auto_inject.sh" "${INJECT_AT}" "${INJECT_NODE}" &
+    bash "${SCRIPT_DIR}/../scripts/failover/auto_inject.sh" "${INJECT_AT}" "${INJECT_NODE}" "${TOPOLOGY}" "${VUS}" &
     AUTO_INJECT_PID=$!
     DID_INJECT=true
     echo ">>> Background PID: $AUTO_INJECT_PID"
@@ -139,15 +139,41 @@ if [[ -n "$INJECT_AT" ]] && [[ "$SCENARIO" =~ ^failover ]]; then
 fi
 
 echo "Running K6: topology=$TOPOLOGY, scenario=$SCENARIO"
+K6_EXIT_CODE=0
 k6 run \
     ${K6_ENV_FLAGS} \
     --out json="$OUTPUT_FILE" \
-    "scenarios/${SCENARIO}.js"
+    "scenarios/${SCENARIO}.js" || K6_EXIT_CODE=$?
 
 echo ""
 echo "========================================"
 echo " Test complete. Results: $OUTPUT_FILE"
 echo "========================================"
+
+if [[ "$SCENARIO" == "failover-smoke" ]]; then
+    echo ""
+    echo "█ FAILOVER SMOKE RESULTS"
+    echo ""
+    echo "{"
+    echo "  \"failover_smoke\": {"
+    echo "    \"vus\": ${VUS},"
+    echo "    \"duration_total\": \"~10m\","
+    echo "    \"inject_at\": \"${INJECT_AT}m (auto)\","
+    echo "    \"rto_note\": \"RTO is measured by auto_inject.sh. See {topology}_failover.log.\""
+    echo "  }"
+    echo "}"
+elif [[ "$SCENARIO" == "failover" ]]; then
+    echo ""
+    echo "█ FAILOVER RESULTS"
+    echo ""
+    echo "{"
+    echo "  \"failover\": {"
+    echo "    \"vus\": ${VUS},"
+    echo "    \"duration_total_min\": 45,"
+    echo "    \"rto_note\": \"RTO is measured by auto_inject.sh via Patroni /primary polling. See {topology}_failover.log.\""
+    echo "  }"
+    echo "}"
+fi
 
 if [[ "$DID_INJECT" == "true" ]]; then
     echo ""
@@ -176,5 +202,38 @@ if [[ "$DID_INJECT" == "true" ]]; then
     echo "Note: Injected node rejoined as REPLICA."
     echo "  Primary stays on the node elected during failover."
     echo "  To force primary back: patronictl switchover --force"
+    
     echo "========================================"
+
+    echo ""
+    echo "========================================"
+    echo " Failover Results Summary"
+    echo "========================================"
+    FAILOVER_LOG="../docs/results/failover/${TOPOLOGY}_failover.log"
+    if [[ -f "$FAILOVER_LOG" ]]; then
+        echo ""
+        grep -E "^(FAILURE_INJECTED|RECOVERY_DETECTED|TEST_PARAMS):" "$FAILOVER_LOG" | tail -3
+    else
+        echo "  Failover log not found."
+    fi
+
+    echo ""
+    echo "========================================"
+    echo " Running data consistency check..."
+    echo "========================================"
+    VENV_PY="../venv_reporting/bin/python3"
+    if [[ -x "$VENV_PY" ]]; then
+        PG_PASSWORD="$(cd ../ansible && ansible localhost -m debug -a "var=postgresql_superuser_password" -e "@vault/secrets.yml" --vault-password-file .vault-password 2>/dev/null | grep '"postgresql_superuser_password"' | head -1 | sed "s/.*: \"//" | sed 's/".*//')" || true
+        if [[ -n "$PG_PASSWORD" ]]; then
+            PG_PASSWORD="$PG_PASSWORD" "$VENV_PY" ../scripts/failover/verify_consistency.py --user postgres --db tcexam
+        else
+            echo "  WARNING: Could not extract PG password from vault. Skipping consistency check."
+            echo "  Run manually: PG_PASSWORD=<pass> make consistency-check"
+        fi
+    else
+        echo "  WARNING: venv_reporting not found. Skipping consistency check."
+        echo "  Run manually: make consistency-check"
+    fi
 fi
+
+exit $K6_EXIT_CODE

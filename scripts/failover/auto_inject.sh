@@ -3,6 +3,8 @@ set -euo pipefail
 
 INJECT_AT_MIN="${1:-20}"
 TARGET_NODE="${2:-auto}"
+TOPOLOGY="${3:-ms-ring}"
+VUS="${4:-1000}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOG_DIR="${SCRIPT_DIR}/../../docs/results/failover"
 DOMAIN="byannurcahyo.my.id"
@@ -12,6 +14,7 @@ NODES=("node1" "node2" "node3")
 INJECT_AT_SEC=$((INJECT_AT_MIN * 60))
 
 mkdir -p "$LOG_DIR"
+FAILOVER_LOG="${LOG_DIR}/${TOPOLOGY}_failover.log"
 
 echo "============================================="
 echo "  Auto-Inject Failure Scheduler"
@@ -49,7 +52,7 @@ echo ""
 echo "============================================="
 echo "  [AUTO-INJECT] Injecting failure on ${TARGET_NODE}"
 echo "============================================="
-echo "FAILURE_INJECTED: ${INJECT_TIME} NODE: ${TARGET_NODE}" | tee -a "${LOG_DIR}/${TARGET_NODE}_failover.log"
+echo "FAILURE_INJECTED: ${INJECT_TIME} NODE: ${TARGET_NODE} VUS: ${VUS}" | tee -a "${FAILOVER_LOG}"
 
 ssh "root@${TARGET_NODE}.${DOMAIN}" "systemctl stop patroni"
 

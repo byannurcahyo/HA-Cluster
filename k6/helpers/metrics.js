@@ -10,4 +10,4 @@ export const failedRequests = new Counter('failed_requests');
 export const totalReads = new Counter('total_reads');
 export const totalWrites = new Counter('total_writes');
 export const activeSessions = new Gauge('active_sessions');
-export const failoverRTO = new Trend('failover_rto_seconds', true);
+
