@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -66,7 +67,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--scenario",
-        choices=["baseline", "stress", "failover"],
+        choices=["baseline", "stress", "failover", "failover-smoke"],
         default="failover",
         help="Test scenario (default: failover).",
     )
@@ -120,90 +121,82 @@ def collect(
     end: datetime,
     prometheus_url: str,
 ) -> dict[str, Any]:
-    """Run all collectors and return raw data.
-
-    Args:
-        topology:       Topology name.
-        scenario:       Test scenario.
-        start:          Query window start.
-        end:            Query window end.
-        prometheus_url: Prometheus server URL.
-
-    Returns:
-        Dictionary of raw collected data keyed by data source.
-    """
+    """Run all collectors and return raw data."""
     print(f"[collect] topology={topology} scenario={scenario}")
-
-    prom = PrometheusCollector(prometheus_url)
-    k6 = K6Collector(str(RESULTS_DIR / scenario))
-    failover_log = FailoverLogCollector()
 
     collected: dict[str, Any] = {}
 
-    # Prometheus metrics
     try:
+        prom = PrometheusCollector(prometheus_url)
         collected["replication_lag"] = prom.get_replication_lag(start, end)
         collected["node_metrics"] = prom.get_node_metrics(start, end)
         collected["patroni_metrics"] = prom.get_patroni_metrics(start, end)
         print("  [+] Prometheus metrics collected")
     except Exception as exc:
         print(f"  [!] Prometheus collection failed: {exc}")
+        print("  [!] Continuing without Prometheus metrics...")
 
-    # k6 results
-    k6_file = RESULTS_DIR / scenario / f"{topology}.json"
-    if k6_file.exists():
+    k6 = K6Collector(str(RESULTS_DIR / scenario))
+    k6_file = k6.find_latest_file(topology)
+    if k6_file:
         collected["k6_data"] = k6.parse_json_output(str(k6_file))
         print(f"  [+] k6 data loaded from {k6_file}")
     else:
-        print(f"  [!] k6 file not found: {k6_file}")
+        print(f"  [!] k6 file not found for topology={topology} in {RESULTS_DIR / scenario}")
 
-    # Failover logs
-    failover_file = RESULTS_DIR / "failover" / f"{topology}_failover.log"
-    if failover_file.exists():
+    failover_log = FailoverLogCollector()
+    failover_file = failover_log.find_latest_file(str(RESULTS_DIR), topology, scenario)
+    if failover_file:
         collected["failover_log"] = failover_log.parse_failover_log(str(failover_file))
         print(f"  [+] Failover log loaded from {failover_file}")
     else:
-        print(f"  [!] Failover log not found: {failover_file}")
+        print(f"  [!] Failover log not found for topology={topology}")
 
     return collected
 
 
 def analyze(topology: str, collected: dict[str, Any]) -> dict[str, Any]:
-    """Run all analyzers on collected data.
-
-    Args:
-        topology:  Topology name.
-        collected: Raw data from :func:`collect`.
-
-    Returns:
-        Dictionary of analysis results.
-    """
+    """Run all analyzers on collected data."""
     print(f"[analyze] topology={topology}")
     results: dict[str, Any] = {"topology": topology}
 
-    # RTO
     if "failover_log" in collected:
         rto_analyzer = RTOAnalyzer()
         results["rto"] = rto_analyzer.analyze(topology, collected["failover_log"])
         print(f"  [+] RTO: {results['rto'].get('rto_seconds')}s")
 
-    # Replication lag
     if "replication_lag" in collected:
         lag_analyzer = ReplicationLagAnalyzer()
         results["replication_lag"] = lag_analyzer.analyze(collected["replication_lag"])
         print(f"  [+] Replication lag median: {results['replication_lag'].get('median')}s")
 
-    # Throughput
     if "k6_data" in collected:
         tp_analyzer = ThroughputAnalyzer()
         results["throughput"] = tp_analyzer.analyze(collected["k6_data"])
         print(f"  [+] TPS: {results['throughput'].get('tps')}")
 
-    # Latency percentiles
     if "k6_data" in collected:
         k6 = K6Collector(str(RESULTS_DIR))
         results["latency"] = k6.get_latency_percentiles(collected["k6_data"])
         print(f"  [+] Latency p95: {results['latency'].get('p95')}ms")
+
+    if "k6_data" in collected and not collected["k6_data"].empty:
+        df = collected["k6_data"]
+        custom_metrics = {}
+        for metric_name in ["login_latency", "read_latency", "write_latency",
+                            "error_rate", "read_success_rate", "write_success_rate"]:
+            row = df.loc[df["metric"] == metric_name]
+            if not row.empty:
+                r = row.iloc[0]
+                custom_metrics[metric_name] = {
+                    "avg": r.get("avg", 0.0),
+                    "p95": r.get("p(95)", 0.0),
+                    "rate": r.get("rate", 0.0),
+                    "count": r.get("count", 0),
+                }
+        if custom_metrics:
+            results["custom_metrics"] = custom_metrics
+            print(f"  [+] Custom metrics: {list(custom_metrics.keys())}")
 
     return results
 
@@ -280,13 +273,32 @@ def main(argv: list[str] | None = None) -> None:
     start = (
         datetime.fromisoformat(args.start_time).replace(tzinfo=timezone.utc)
         if args.start_time
-        else datetime.now(tz=timezone.utc)
+        else None
     )
     end = (
         datetime.fromisoformat(args.end_time).replace(tzinfo=timezone.utc)
         if args.end_time
-        else datetime.now(tz=timezone.utc)
+        else None
     )
+
+    if start is None or end is None:
+        for topo in topologies:
+            k6_finder = K6Collector(str(RESULTS_DIR / args.scenario))
+            k6_file = k6_finder.find_latest_file(topo)
+            if k6_file:
+                ts_match = re.search(r'(\d{8}_\d{6})', k6_file.name)
+                if ts_match:
+                    file_ts = datetime.strptime(ts_match.group(1), "%Y%m%d_%H%M%S")
+                    if start is None:
+                        start = file_ts.replace(tzinfo=timezone.utc)
+                    if end is None:
+                        end = start + timedelta(hours=1)
+                    break
+
+        if start is None:
+            start = datetime.now(tz=timezone.utc) - timedelta(hours=2)
+        if end is None:
+            end = datetime.now(tz=timezone.utc)
 
     output_dir = args.output_dir
 

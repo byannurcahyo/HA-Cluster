@@ -55,8 +55,9 @@ clean-alldata: ## ⚠️  DANGEROUS: Reset ALL test data including pre-registrat
 	ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no root@152.42.204.161 \
 	  "PGPASSWORD='Ooyaeboo7nahphog' psql -h 127.0.0.1 -p 5000 -U tcexam -d tcexam -c \"TRUNCATE TABLE tce_tests_logs_answers RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_tests_logs RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_tests_users RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_sessions RESTART IDENTITY CASCADE;\""
 
-report: ## Generate analysis report
-	./venv_reporting/bin/python3 -m scripts.reporting.main --topology $(TOPOLOGY)
+report: ## Generate analysis report. make report TOPOLOGY=ms-ring SCENARIO=failover
+	@if [ ! -d venv_reporting ]; then echo "Creating venv_reporting..." && python3 -m venv venv_reporting && ./venv_reporting/bin/pip install -q -r scripts/reporting/requirements.txt; fi
+	PYTHONPATH=. ./venv_reporting/bin/python3 -m scripts.reporting.main --topology $(TOPOLOGY) --scenario $(SCENARIO)
 
 failover-inject: ## Inject failure on node (default: node1). make failover-inject INJECT_NODE=node2
 	cd scripts/failover && bash inject_failure.sh $(INJECT_NODE)

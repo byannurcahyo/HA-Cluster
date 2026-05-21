@@ -3,7 +3,7 @@
 from pathlib import Path
 
 # Prometheus endpoint
-PROMETHEUS_URL: str = "http://core.byannurcahyo.my.id:9090"
+PROMETHEUS_URL: str = "http://monitoring.byannurcahyo.my.id:9090"
 
 # Topology names used across the benchmarking suite
 TOPOLOGY_NAMES: list[str] = [

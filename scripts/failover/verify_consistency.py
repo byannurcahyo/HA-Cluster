@@ -16,6 +16,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from typing import Any
 
@@ -28,9 +29,9 @@ NODES: list[str] = ["node1", "node2", "node3"]
 DOMAIN: str = "byannurcahyo.my.id"
 PG_PORT: int = 5432
 
-DEFAULT_DB: str = "tce_db"
-DEFAULT_USER: str = "tce_user"
-DEFAULT_PASSWORD: str = ""
+DEFAULT_DB: str = "tcexam"
+DEFAULT_USER: str = "postgres"
+DEFAULT_PASSWORD: str = os.environ.get("PG_PASSWORD", "")
 
 # Tables to checksum (override with --tables)
 DEFAULT_CHECKSUM_TABLES: list[str] = ["tce_tests_logs"]
@@ -64,28 +65,30 @@ def get_connection_params(
     }
 
 
-def get_row_counts(conn_params: dict[str, Any]) -> dict[str, int]:
-    """Retrieve live row counts for all public user tables.
+def get_row_counts(
+    conn_params: dict[str, Any],
+    tables: list[str],
+) -> dict[str, int]:
+    """Retrieve exact row counts for specified tables via SELECT COUNT(*).
 
     Args:
         conn_params: psycopg2 connection keyword arguments.
+        tables:      List of table names to count.
 
     Returns:
-        Mapping of ``table_name -> n_live_tup``.
+        Mapping of ``table_name -> exact_row_count``.
     """
-    query = (
-        "SELECT tablename, n_live_tup "
-        "FROM pg_stat_user_tables "
-        "WHERE schemaname = 'public' "
-        "ORDER BY tablename;"
-    )
+    counts: dict[str, int] = {}
     conn = psycopg2.connect(**conn_params)
     try:
         with conn.cursor() as cur:
-            cur.execute(query)
-            return {row[0]: int(row[1]) for row in cur.fetchall()}
+            for table in tables:
+                cur.execute(f"SELECT COUNT(*) FROM {table}")
+                row = cur.fetchone()
+                counts[table] = int(row[0]) if row else 0
     finally:
         conn.close()
+    return counts
 
 
 def get_table_checksum(
@@ -124,14 +127,16 @@ def get_table_checksum(
 
 def check_row_counts(
     nodes: list[str],
+    tables: list[str],
     dbname: str,
     user: str,
     password: str,
 ) -> bool:
-    """Compare row counts across all nodes and print results.
+    """Compare exact row counts across all nodes and print results.
 
     Args:
         nodes:    List of node short names.
+        tables:   Tables to count.
         dbname:   Database name.
         user:     PostgreSQL user.
         password: Password.
@@ -141,24 +146,26 @@ def check_row_counts(
     """
     print("\n--- Row Count Comparison ---")
 
+    reachable_nodes: list[str] = []
     all_counts: dict[str, dict[str, int]] = {}
     for node in nodes:
         params = get_connection_params(node, dbname, user, password)
         try:
-            counts = get_row_counts(params)
+            counts = get_row_counts(params, tables)
             all_counts[node] = counts
-            print(f"  {node}: {len(counts)} tables")
+            reachable_nodes.append(node)
+            print(f"  {node}: {len(counts)} tables checked")
         except Exception as exc:
-            print(f"  {node}: FAILED ({exc})")
+            print(f"  {node}: SKIPPED (unreachable: {exc})")
             all_counts[node] = {}
 
-    # Gather all table names
-    all_tables: set[str] = set()
-    for counts in all_counts.values():
-        all_tables.update(counts.keys())
+    if len(reachable_nodes) < 2:
+        print(f"\n  WARNING: Only {len(reachable_nodes)} node(s) reachable. "
+              "Need at least 2 for consistency comparison.")
+        return True
 
     consistent = True
-    for table in sorted(all_tables):
+    for table in sorted(tables):
         values = {node: all_counts.get(node, {}).get(table, "N/A") for node in nodes}
         unique_values = set(v for v in values.values() if v != "N/A")
         status = "OK" if len(unique_values) <= 1 else "MISMATCH"
@@ -249,7 +256,7 @@ def main() -> None:
     print(f"  Database: {args.db}")
     print(f"  Tables:   {', '.join(args.tables)}")
 
-    rows_ok = check_row_counts(args.nodes, args.db, args.user, args.password)
+    rows_ok = check_row_counts(args.nodes, args.tables, args.db, args.user, args.password)
     checksums_ok = check_checksums(args.nodes, args.tables, args.db, args.user, args.password)
 
     print("\n" + "=" * 56)

@@ -1,10 +1,15 @@
 """Collector for Prometheus metrics via the HTTP API."""
 
+import logging
 from datetime import datetime
 from typing import Any
 
 import pandas as pd
 from prometheus_api_client import PrometheusConnect
+
+logger = logging.getLogger(__name__)
+
+PROMETHEUS_TIMEOUT = (5, 10)
 
 
 class PrometheusCollector:
@@ -17,7 +22,10 @@ class PrometheusCollector:
             prometheus_url: Base URL of the Prometheus server
                             (e.g. ``http://core.byannurcahyo.my.id:9090``).
         """
-        self.prom = PrometheusConnect(url=prometheus_url, disable_ssl=True)
+        self.prom = PrometheusConnect(
+            url=prometheus_url,
+            disable_ssl=True,
+        )
 
     # ------------------------------------------------------------------
     # Generic helpers
@@ -47,6 +55,7 @@ class PrometheusCollector:
             start_time=start,
             end_time=end,
             step=step,
+            timeout=PROMETHEUS_TIMEOUT,
         )
 
         rows: list[dict[str, Any]] = []
@@ -72,7 +81,7 @@ class PrometheusCollector:
         Returns:
             Dictionary with ``metric`` and ``value`` keys per series.
         """
-        result = self.prom.custom_query(query=query)
+        result = self.prom.custom_query(query=query, timeout=PROMETHEUS_TIMEOUT)
         return {"result": result}
 
     # ------------------------------------------------------------------

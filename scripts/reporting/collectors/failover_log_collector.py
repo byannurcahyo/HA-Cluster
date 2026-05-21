@@ -8,6 +8,24 @@ from typing import Any
 class FailoverLogCollector:
     """Parse failover log files and compute RTO values."""
 
+    def find_latest_file(self, results_dir: str, topology: str, scenario: str = "failover") -> Path | None:
+        """Find the most recent failover log for a topology.
+
+        Args:
+            results_dir: Base results directory.
+            topology: Topology name.
+            scenario: Scenario name (default: failover).
+
+        Returns:
+            Path to the failover log file, or None.
+        """
+        for subdir in [scenario, "failover"]:
+            base = Path(results_dir) / subdir
+            candidate = base / f"{topology}_failover.log"
+            if candidate.exists():
+                return candidate
+        return None
+
     def parse_failover_log(self, filepath: str) -> dict[str, Any]:
         """Parse a failover log file and extract timestamped events.
 
