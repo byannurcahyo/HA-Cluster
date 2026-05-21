@@ -16,7 +16,7 @@ opcache.revalidate_freq = 0
 opcache.fast_shutdown = 1
 opcache.enable_cli = 0
 
-; --- Session (Redis) ---
+; --- Session ---
 ; Switching from file-based to Redis sessions eliminates per-request exclusive
 ; file locks, which were the primary cause of login serialization at high VU.
 session.save_handler = redis

@@ -1,7 +1,7 @@
 ---
 # logical_replication defaults
 
-logical_replication_origin: "none"    # Prevents infinite replication loops
+logical_replication_origin: "none"      # Prevent infinite replication loops
 logical_replication_copy_data: true   # Copy existing data on subscription creation
 
 postgresql_superuser: "postgres"

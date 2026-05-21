@@ -40,3 +40,5 @@ Thumbs.db
 .env.local
 
 ansible.backup
+docs/results/failover/*.log
+docs/superpowers/

@@ -28,9 +28,13 @@ haproxy_check_rise: 2
 # - min_pool_size=20: keep 20 warm connections ready (avoid cold start)
 # - reserve_pool_size=50: burst capacity when pool exhausted
 # - max_client_conn=1000: headroom for 200 workers × 2 databases + overhead
+#
+# Pool mode: session for MM (connection persists per PHP session to prevent
+# round-robin hop between nodes which breaks read-after-write consistency),
+# transaction for MS (safe because streaming replication lag is near-zero).
 pgbouncer_listen_addr: "127.0.0.1"
 pgbouncer_listen_port: 6432
-pgbouncer_pool_mode: "transaction"
+pgbouncer_pool_mode: "{{ 'session' if topology in ['mm-ring', 'mm-triangle'] else 'transaction' }}"
 pgbouncer_max_client_conn: 1000
 pgbouncer_default_pool_size: 100
 pgbouncer_min_pool_size: 20

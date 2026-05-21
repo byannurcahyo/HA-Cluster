@@ -1,7 +1,7 @@
 ---
 # _sequence_sharding.yml
 # Applies sequence sharding for multi-master topology to prevent PK collisions.
-# Each node gets INCREMENT=3, START=n (n=1,2,3) when mm_write_mode=multi-writer.
+# Each node gets INCREMENT=3, START=n (1, 2, 3) when mm_write_mode=multi-writer.
 # Resets to INCREMENT=1 when mm_write_mode=single-writer.
 
 - name: "Get node index for sequence sharding"
@@ -13,12 +13,12 @@
         {%- endif %}
       {%- endfor %}
     total_nodes: "{{ groups['db_nodes'] | length }}"
-  run_once: false
+  run_once: true
   tags: [logical, sequence_sharding]
 
-- name: "Render sequence sharding SQL for {{ inventory_hostname }}"
+- name: "Render Sequence sharding SQL for {{ inventory_hostname }}"
   ansible.builtin.template:
-    src: sequence_sharding.sql.j2
+    src: "sequence_sharding.sql.j2"
     dest: "/tmp/sequence_sharding_{{ inventory_hostname }}.sql"
     owner: postgres
     group: postgres
@@ -40,7 +40,7 @@
   changed_when: "'ALTER SEQUENCE' in seq_result.stderr or 'Sharded sequence' in seq_result.stderr"
   tags: [logical, sequence_sharding]
 
-- name: "Clean up sequence sharding SQL"
+- name: "Clean up sequence sharding"
   ansible.builtin.file:
     path: "/tmp/sequence_sharding_{{ inventory_hostname }}.sql"
     state: absent

@@ -50,12 +50,13 @@ tcexam_php_opcache_validate_timestamps: 0
 tcexam_nginx_worker_connections: 4096
 
 # ── PgBouncer Tuning for 4 Core / 8GB RAM ──
-# With 200 static PHP-FPM workers, each can open write + read connections.
-# Pool must be large enough to avoid queueing under sustained 1000 VU load.
-# PgBouncer -> HAProxy -> PG: pool_size is the bottleneck
+# Session mode for MM topologies: each PHP-FPM worker holds a persistent connection.
+# 200 workers × 1 connection = 200 persistent connections needed.
+# Transaction mode for MS topologies: connection returned after each transaction.
+# Override pool mode based on topology in group_vars/core_node.yml
 pgbouncer_max_client_conn: 1000
-pgbouncer_default_pool_size: 100
-pgbouncer_min_pool_size: 20
+pgbouncer_default_pool_size: 250
+pgbouncer_min_pool_size: 50
 pgbouncer_reserve_pool_size: 50
 pgbouncer_reserve_pool_timeout: 2
 
