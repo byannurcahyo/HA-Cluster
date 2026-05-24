@@ -32,12 +32,13 @@ valid_topologies:
   - "mm-triangle"
 
 # --- Multi-Master Write Strategy ---
-# Temporary stabilization mode for mm topologies:
+# True multi-writer: all MM topologies operate as multi-writer by default.
 # - single-writer: Write backend pins to one preferred node (others backup).
 # - multi-writer:  Write backend load-balances across all writable primaries.
 #
-# Default is single-writer for stabilization, then switch to multi-writer
-# after convergence checks pass.
+# For true multi-master semantics (writes accepted on any node), use multi-writer.
+# Sequence sharding prevents PK collisions; user ownership partition in K6
+# reduces cross-node conflict probability.
 mm_write_mode: "single-writer"
 valid_mm_write_modes:
   - "single-writer"

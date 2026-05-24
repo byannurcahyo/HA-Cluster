@@ -354,3 +354,156 @@
 - name: Display seeder output
   debug:
     msg: "{{ seeder_result.stdout_lines | default(['No output']) }}"
+
+# ------------------------------------------------------------------
+# Step 8: Refresh logical replication subscriptions (MM only)
+# Strategy: disable cross-subs, sync from writer only, then re-enable
+# ------------------------------------------------------------------
+- name: "Step 8: Disable cross-subscriptions on writer node"
+  ansible.builtin.shell: |
+    PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
+    DO $$
+    DECLARE
+      sub_rec RECORD;
+    BEGIN
+      FOR sub_rec IN SELECT subname FROM pg_subscription LOOP
+        EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' DISABLE';
+        RAISE NOTICE 'Disabled % on writer', sub_rec.subname;
+      END LOOP;
+    END $$;
+    EOSQL
+  run_once: true
+  changed_when: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8: Disable cross-subscriptions and truncate on {{ item }}"
+  ansible.builtin.shell: |
+    PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
+    DO $$
+    DECLARE
+      sub_rec RECORD;
+      tbl_rec RECORD;
+    BEGIN
+      FOR sub_rec IN SELECT subname FROM pg_subscription WHERE subname NOT LIKE '%from_{{ groups['db_nodes'][0] }}%' LOOP
+        EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' DISABLE';
+        RAISE NOTICE 'Disabled %', sub_rec.subname;
+      END LOOP;
+      FOR tbl_rec IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+        EXECUTE 'TRUNCATE TABLE ' || quote_ident(tbl_rec.tablename) || ' CASCADE';
+      END LOOP;
+      RAISE NOTICE 'Truncated all public tables';
+    END $$;
+    EOSQL
+  loop: "{{ groups['db_nodes'][1:] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  changed_when: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8: Refresh writer subscription on {{ item }}"
+  ansible.builtin.shell: >
+    PGPASSWORD='{{ postgresql_superuser_password }}' psql
+    -h {{ hostvars[item]['ansible_host'] }}
+    -p {{ postgresql_port }}
+    -U {{ postgresql_superuser }}
+    -d {{ tcexam_db_name }}
+    -c "ALTER SUBSCRIPTION sub_{{ item }}_from_{{ groups['db_nodes'][0] }} REFRESH PUBLICATION;"
+  loop: "{{ groups['db_nodes'][1:] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  changed_when: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8: Wait for writer→subscriber table sync on {{ item }}"
+  ansible.builtin.shell: >
+    PGPASSWORD='{{ postgresql_superuser_password }}' psql
+    -h {{ hostvars[item]['ansible_host'] }}
+    -p {{ postgresql_port }}
+    -U {{ postgresql_superuser }}
+    -d {{ tcexam_db_name }}
+    -t -A -c "SELECT COUNT(*) FROM pg_subscription_rel sr JOIN pg_subscription s ON sr.srsubid = s.oid WHERE s.subname LIKE '%from_{{ groups['db_nodes'][0] }}%' AND sr.srsubstate != 'r';"
+  register: sync_check
+  until: sync_check.stdout | trim | int == 0
+  retries: 60
+  delay: 5
+  loop: "{{ groups['db_nodes'][1:] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  changed_when: false
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8: Verify tce_users data propagated from writer"
+  ansible.builtin.shell: |
+    REF_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
+    echo "node1=$REF_COUNT"
+    [ "$REF_COUNT" -gt 0 ]
+  register: node1_data_check
+  run_once: true
+  changed_when: false
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8: Re-enable cross-subscriptions on {{ item }}"
+  ansible.builtin.shell: |
+    PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
+    DO $$
+    DECLARE
+      sub_rec RECORD;
+    BEGIN
+      FOR sub_rec IN SELECT subname FROM pg_subscription WHERE subname NOT LIKE '%from_{{ groups['db_nodes'][0] }}%' LOOP
+        EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' ENABLE';
+        EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' REFRESH PUBLICATION';
+        RAISE NOTICE 'Re-enabled %', sub_rec.subname;
+      END LOOP;
+    END $$;
+    EOSQL
+  loop: "{{ groups['db_nodes'][1:] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  changed_when: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8: Re-enable writer cross-subscriptions"
+  ansible.builtin.shell: |
+    PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
+    DO $$
+    DECLARE
+      sub_rec RECORD;
+    BEGIN
+      FOR sub_rec IN SELECT subname FROM pg_subscription LOOP
+        EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' ENABLE';
+        EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' REFRESH PUBLICATION';
+        RAISE NOTICE 'Re-enabled % on writer', sub_rec.subname;
+      END LOOP;
+    END $$;
+    EOSQL
+  run_once: true
+  changed_when: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8: Verify data propagated to all MM nodes"
+  ansible.builtin.shell: |
+    REF_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
+    THIS_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
+    echo "node1=$REF_COUNT {{ item }}=$THIS_COUNT"
+    [ "$REF_COUNT" = "$THIS_COUNT" ]
+  register: convergence_check
+  loop: "{{ groups['db_nodes'][1:] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  changed_when: false
+  ignore_errors: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8: Display convergence status"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout | default('SKIPPED') }}"
+  loop: "{{ convergence_check.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  when: topology in ['mm-ring', 'mm-triangle']

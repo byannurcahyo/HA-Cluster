@@ -1,8 +1,13 @@
 ---
 # logical_replication/tasks/mm_ring.yml
 #
-# Configures circular logical replication: node1 → node2 → node3 → node1
-# Each node is an independent Patroni primary (separate scopes).
+# Configures full-mesh bidirectional logical replication for true multi-writer.
+# Every node subscribes from every other node = 6 subscriptions total.
+# This ensures all writes converge to all nodes regardless of origin.
+#
+# Previously this was a one-way ring (node1→node2→node3→node1) which with
+# origin='none' prevented multi-hop propagation, causing data divergence
+# under failover. Full-mesh guarantees convergence.
 
 # ---------------------------------------------------------------------------
 # 1. Wait for all nodes to be running as primary
@@ -70,23 +75,16 @@
   tags: [logical, mm-ring]
 
 # ---------------------------------------------------------------------------
-# 3. Create ring subscriptions: node1→node2→node3→node1
-#    Ring definition: each node subscribes FROM the previous node
-#    node2 subscribes from node1
-#    node3 subscribes from node2
-#    node1 subscribes from node3
+# 3. Create full-mesh subscriptions (6 total for 3 nodes)
+#    Each node subscribes from the other 2 nodes.
+#    origin='none' prevents infinite loops while full-mesh ensures convergence.
 # ---------------------------------------------------------------------------
-- name: "mm-ring: Define ring subscription pairs"
+- name: "mm-ring: Define all subscription pairs (full-mesh)"
   ansible.builtin.set_fact:
     ring_subscriptions:
-      - subscriber: "{{ groups['db_nodes'][1] }}"
-        publisher: "{{ groups['db_nodes'][0] }}"
-        sub_name: "sub_{{ groups['db_nodes'][1] }}_from_{{ groups['db_nodes'][0] }}"
-        pub_name: "pub_{{ groups['db_nodes'][0] }}"
-        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][0]] }}"
-      - subscriber: "{{ groups['db_nodes'][2] }}"
+      - subscriber: "{{ groups['db_nodes'][0] }}"
         publisher: "{{ groups['db_nodes'][1] }}"
-        sub_name: "sub_{{ groups['db_nodes'][2] }}_from_{{ groups['db_nodes'][1] }}"
+        sub_name: "sub_{{ groups['db_nodes'][0] }}_from_{{ groups['db_nodes'][1] }}"
         pub_name: "pub_{{ groups['db_nodes'][1] }}"
         publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][1]] }}"
       - subscriber: "{{ groups['db_nodes'][0] }}"
@@ -94,6 +92,26 @@
         sub_name: "sub_{{ groups['db_nodes'][0] }}_from_{{ groups['db_nodes'][2] }}"
         pub_name: "pub_{{ groups['db_nodes'][2] }}"
         publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][2]] }}"
+      - subscriber: "{{ groups['db_nodes'][1] }}"
+        publisher: "{{ groups['db_nodes'][0] }}"
+        sub_name: "sub_{{ groups['db_nodes'][1] }}_from_{{ groups['db_nodes'][0] }}"
+        pub_name: "pub_{{ groups['db_nodes'][0] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][0]] }}"
+      - subscriber: "{{ groups['db_nodes'][1] }}"
+        publisher: "{{ groups['db_nodes'][2] }}"
+        sub_name: "sub_{{ groups['db_nodes'][1] }}_from_{{ groups['db_nodes'][2] }}"
+        pub_name: "pub_{{ groups['db_nodes'][2] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][2]] }}"
+      - subscriber: "{{ groups['db_nodes'][2] }}"
+        publisher: "{{ groups['db_nodes'][0] }}"
+        sub_name: "sub_{{ groups['db_nodes'][2] }}_from_{{ groups['db_nodes'][0] }}"
+        pub_name: "pub_{{ groups['db_nodes'][0] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][0]] }}"
+      - subscriber: "{{ groups['db_nodes'][2] }}"
+        publisher: "{{ groups['db_nodes'][1] }}"
+        sub_name: "sub_{{ groups['db_nodes'][2] }}_from_{{ groups['db_nodes'][1] }}"
+        pub_name: "pub_{{ groups['db_nodes'][1] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][1]] }}"
   run_once: true
   tags: [logical, mm-ring]
 
@@ -145,7 +163,7 @@
   tags: [logical, mm-ring]
 
 # ---------------------------------------------------------------------------
-# 4. Verify all subscriptions are active
+# 4. Verify all 6 subscriptions are active
 # ---------------------------------------------------------------------------
 - name: "mm-ring: Wait for subscriptions to appear in pg_stat_subscription"
   ansible.builtin.shell: |
@@ -156,7 +174,7 @@
   delegate_to: "{{ item }}"
   register: sub_wait
   changed_when: false
-  until: sub_wait.stdout | default('0') | trim | int > 0
+  until: sub_wait.stdout | default('0') | trim | int >= 2
   retries: 30
   delay: 2
   loop: "{{ groups['db_nodes'] }}"
@@ -185,10 +203,134 @@
   run_once: true
   tags: [logical, mm-ring, verify]
 
+- name: "mm-ring: Count total active subscriptions"
+  ansible.builtin.set_fact:
+    total_subscriptions: "{{ sub_status.results | map(attribute='stdout_lines') | map('length') | sum }}"
+  run_once: true
+  tags: [logical, mm-ring, verify]
+
+- name: "mm-ring: Assert all 6 subscriptions exist"
+  ansible.builtin.assert:
+    that:
+      - total_subscriptions | int == 6
+    fail_msg: "Expected 6 active subscriptions in mm-ring full-mesh, found {{ total_subscriptions }}"
+    success_msg: "All 6 bidirectional subscriptions are active in mm-ring"
+  run_once: true
+  tags: [logical, mm-ring, verify]
+
+# ---------------------------------------------------------------------------
+# 4b. Reactivate any inactive subscriptions
+# ---------------------------------------------------------------------------
+- name: "mm-ring: Detect inactive subscriptions"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT subname FROM pg_stat_subscription WHERE subname LIKE 'sub_%' AND pid IS NULL;"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: inactive_subs
+  changed_when: false
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  tags: [logical, mm-ring, verify]
+
+- name: "mm-ring: Display inactive subscriptions"
+  ansible.builtin.debug:
+    msg: "  {{ item.item }}: {{ item.stdout_lines | default([]) | length }} inactive — {{ item.stdout_lines | default([]) | join(', ') }}"
+  loop: "{{ inactive_subs.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  tags: [logical, mm-ring, verify]
+
+- name: "mm-ring: Re-enable inactive subscriptions on each node"
+  ansible.builtin.shell: |
+    {% for sub_line in item.stdout_lines %}
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -c "ALTER SUBSCRIPTION {{ sub_line }} ENABLE;"
+    {% endfor %}
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item.item }}"
+  register: reenable_result
+  changed_when: "'ALTER SUBSCRIPTION' in reenable_result.stdout"
+  loop: "{{ inactive_subs.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stdout_lines | default([]) | length > 0
+  run_once: true
+  tags: [logical, mm-ring, verify]
+
+- name: "mm-ring: Wait for reactivated subscriptions to acquire PID (30s)"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT COUNT(*) FROM pg_stat_subscription WHERE subname LIKE 'sub_%' AND pid IS NULL;"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: inactive_count
+  until: inactive_count.stdout | trim | int == 0
+  retries: 15
+  delay: 2
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  tags: [logical, mm-ring, verify]
+
+- name: "mm-ring: Force-restart stubborn inactive subscriptions"
+  ansible.builtin.shell: |
+    INACTIVE=$(psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT subname FROM pg_stat_subscription WHERE subname LIKE 'sub_%' AND pid IS NULL;")
+    for sub in $INACTIVE; do
+      psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -c "ALTER SUBSCRIPTION $sub DISABLE;"
+      sleep 2
+      psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -c "ALTER SUBSCRIPTION $sub ENABLE;"
+    done
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: force_restart
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  tags: [logical, mm-ring, verify]
+
+- name: "mm-ring: Final check — all subscriptions must be active"
+  ansible.builtin.shell: |
+    INACTIVE=$(psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT subname FROM pg_stat_subscription WHERE subname LIKE 'sub_%' AND pid IS NULL;")
+    echo "$INACTIVE"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: final_check
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  tags: [logical, mm-ring, verify]
+
+- name: "mm-ring: Assert no inactive subscriptions remain"
+  ansible.builtin.assert:
+    that:
+      - item.stdout | trim | length == 0
+    fail_msg: >-
+      Node {{ item.item }} has inactive subscriptions: {{ item.stdout }}
+      Logical replication will NOT work. Check network connectivity and pg_hba.conf.
+    success_msg: "All subscriptions active on {{ item.item }}"
+  loop: "{{ final_check.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  tags: [logical, mm-ring, verify]
+
 - name: "mm-ring: Display subscription status per node"
   ansible.builtin.debug:
     msg: |
-      Subscription status on {{ item.item }}:
+      Subscription status on {{ item.item }} ({{ item.stdout_lines | length }} subscription(s)):
       Format: subname|pid|received_lsn|latest_end_lsn|status
       {% for line in item.stdout_lines %}
       {{ line }}
@@ -207,7 +349,6 @@
   loop: "{{ groups['db_nodes'] }}"
   loop_control:
     label: "{{ item }}"
-  run_once: true
   tags: [logical, mm-ring, sequence_sharding]
 
 # ---------------------------------------------------------------------------
@@ -215,15 +356,15 @@
 # ---------------------------------------------------------------------------
 - name: "mm-ring: Wait for replication to catch up after subscription creation"
   ansible.builtin.pause:
-    seconds: 15
-    prompt: "Waiting 15s for logical replication to propagate initial changes..."
+    seconds: 20
+    prompt: "Waiting 20s for logical replication (6 channels) to propagate..."
   run_once: true
   tags: [logical, mm-ring, verify]
 
 # ---------------------------------------------------------------------------
-# 7. Verify replication convergence — row count parity across all nodes
+# 7. Verify replication convergence — exact row count parity across all nodes
 # ---------------------------------------------------------------------------
-- name: "mm-ring: Get reference row counts from writer node ({{ db_node_list[0].name }})"
+- name: "mm-ring: Get reference row counts from node1"
   ansible.builtin.shell: |
     psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
       "SELECT relname, n_live_tup FROM pg_stat_user_tables WHERE schemaname='public' ORDER BY relname;"
@@ -303,3 +444,42 @@
   run_once: true
   when: mm_ring_ref_counts.stdout | trim | length > 0
   tags: [logical, mm-ring, verify, convergence]
+
+# ---------------------------------------------------------------------------
+# 4c. Verify pg_subscription_rel state — all subscribed tables must be ready
+# ---------------------------------------------------------------------------
+- name: "mm-ring: Check pg_subscription_rel for pending table syncs on {{ item }}"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT COUNT(*) FROM pg_subscription_rel WHERE srsubstate != 'r';"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: sub_rel_check
+  changed_when: false
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  tags: [logical, mm-ring, verify]
+
+- name: "mm-ring: Report pg_subscription_rel status"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout | default('0') | trim }} pending table syncs"
+  loop: "{{ sub_rel_check.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  tags: [logical, mm-ring, verify]
+
+- name: "mm-ring: Warn if table sync is incomplete (expected on fresh deploy before seed)"
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ item.stdout | default('0') | trim }} tables not yet synced on {{ item.item }}.
+      This is expected if schema has not been created yet. Run 'make seed' then refresh subscriptions.
+  loop: "{{ sub_rel_check.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  when: item.stdout | default('0') | trim | int > 0
+  tags: [logical, mm-ring, verify]

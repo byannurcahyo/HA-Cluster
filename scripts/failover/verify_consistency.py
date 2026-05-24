@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Post-failover data consistency verification.
 
-Connects to all 3 PostgreSQL nodes in the HA cluster and verifies:
-  1. Row counts match across all nodes for every user table.
-  2. MD5 checksums of key tables match across all nodes.
-  3. Reports any discrepancies found.
+Supports topology-aware verification:
+  - ms-* (streaming replication): Strict full parity expected.
+  - mm-ring / mm-triangle (logical replication full-mesh):
+    Checks row counts, subscription health, and apply-worker status.
+    Allows a configurable lag tolerance for async replication convergence.
 
 Usage::
 
-    python verify_consistency.py
-    python verify_consistency.py --db tce_db --user tce_user --password secret
-    python verify_consistency.py --tables tce_tests_logs tce_results
+    python verify_consistency.py --topology mm-ring
+    python verify_consistency.py --db tcexam --user postgres --topology ms-ring
+    python verify_consistency.py --tables tce_tests_logs --topology mm-triangle --lag-tolerance 5
 """
 
 from __future__ import annotations
@@ -18,12 +19,11 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from typing import Any
 
 import psycopg2
 
-
-# -- Configuration --------------------------------------------------------
 
 NODES: list[str] = ["node1", "node2", "node3"]
 DOMAIN: str = "byannurcahyo.my.id"
@@ -33,11 +33,10 @@ DEFAULT_DB: str = "tcexam"
 DEFAULT_USER: str = "postgres"
 DEFAULT_PASSWORD: str = os.environ.get("PG_PASSWORD", "")
 
-# Tables to checksum (override with --tables)
 DEFAULT_CHECKSUM_TABLES: list[str] = ["tce_tests_logs"]
 
+MM_TOPOLOGIES = ["mm-ring", "mm-triangle"]
 
-# -- Helpers ---------------------------------------------------------------
 
 def get_connection_params(
     node: str,
@@ -45,23 +44,13 @@ def get_connection_params(
     user: str,
     password: str,
 ) -> dict[str, Any]:
-    """Build psycopg2 connection parameters for a given node.
-
-    Args:
-        node:     Node short name (e.g. ``node1``).
-        dbname:   Database name.
-        user:     PostgreSQL user.
-        password: Password.
-
-    Returns:
-        Dictionary suitable for ``psycopg2.connect(**params)``.
-    """
     return {
         "host": f"{node}.{DOMAIN}",
         "port": PG_PORT,
         "dbname": dbname,
         "user": user,
         "password": password,
+        "connect_timeout": 10,
     }
 
 
@@ -69,15 +58,6 @@ def get_row_counts(
     conn_params: dict[str, Any],
     tables: list[str],
 ) -> dict[str, int]:
-    """Retrieve exact row counts for specified tables via SELECT COUNT(*).
-
-    Args:
-        conn_params: psycopg2 connection keyword arguments.
-        tables:      List of table names to count.
-
-    Returns:
-        Mapping of ``table_name -> exact_row_count``.
-    """
     counts: dict[str, int] = {}
     conn = psycopg2.connect(**conn_params)
     try:
@@ -96,16 +76,6 @@ def get_table_checksum(
     table: str,
     order_column: str = "1",
 ) -> str | None:
-    """Compute an MD5 checksum over a full table's contents.
-
-    Args:
-        conn_params:  psycopg2 connection keyword arguments.
-        table:        Table name.
-        order_column: Column position or name used for deterministic ordering.
-
-    Returns:
-        MD5 hex digest string, or ``None`` on error.
-    """
     query = (
         f"SELECT md5(string_agg(t::text, '')) "
         f"FROM (SELECT * FROM {table} ORDER BY {order_column}) t;"
@@ -123,7 +93,53 @@ def get_table_checksum(
         conn.close()
 
 
-# -- Main checks ----------------------------------------------------------
+def check_subscription_health(
+    nodes: list[str],
+    dbname: str,
+    user: str,
+    password: str,
+) -> dict[str, dict[str, Any]]:
+    """Check logical replication subscription health on each node."""
+    health: dict[str, dict[str, Any]] = {}
+    for node in nodes:
+        params = get_connection_params(node, dbname, user, password)
+        try:
+            conn = psycopg2.connect(**params)
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT s.subname,
+                           s.pid,
+                           CASE WHEN s.pid IS NOT NULL THEN 'active' ELSE 'inactive' END AS status,
+                           s.received_lsn,
+                           s.latest_end_lsn,
+                           COALESCE(st.apply_error_count, 0) AS apply_error_count,
+                           COALESCE(st.sync_error_count, 0) AS sync_error_count
+                    FROM pg_stat_subscription s
+                    LEFT JOIN pg_stat_subscription_stats st ON s.subname = st.subname
+                    WHERE s.subname LIKE 'sub_%'
+                    ORDER BY s.subname;
+                """)
+                rows = cur.fetchall()
+                active = sum(1 for r in rows if r[2] == 'active')
+                total = len(rows)
+                errors = []
+                for r in rows:
+                    apply_err = r[5] if len(r) > 5 else 0
+                    sync_err = r[6] if len(r) > 6 else 0
+                    if apply_err > 0 or sync_err > 0:
+                        errors.append(f"{r[0]}: apply_errors={apply_err}, sync_errors={sync_err}")
+                health[node] = {
+                    "total": total,
+                    "active": active,
+                    "inactive": total - active,
+                    "errors": errors,
+                    "details": rows,
+                }
+            conn.close()
+        except Exception as exc:
+            health[node] = {"error": str(exc), "total": 0, "active": 0, "inactive": 0, "errors": [], "details": []}
+    return health
+
 
 def check_row_counts(
     nodes: list[str],
@@ -132,18 +148,6 @@ def check_row_counts(
     user: str,
     password: str,
 ) -> bool:
-    """Compare exact row counts across all nodes and print results.
-
-    Args:
-        nodes:    List of node short names.
-        tables:   Tables to count.
-        dbname:   Database name.
-        user:     PostgreSQL user.
-        password: Password.
-
-    Returns:
-        ``True`` if all nodes are consistent.
-    """
     print("\n--- Row Count Comparison ---")
 
     reachable_nodes: list[str] = []
@@ -160,8 +164,7 @@ def check_row_counts(
             all_counts[node] = {}
 
     if len(reachable_nodes) < 2:
-        print(f"\n  WARNING: Only {len(reachable_nodes)} node(s) reachable. "
-              "Need at least 2 for consistency comparison.")
+        print(f"\n  WARNING: Only {len(reachable_nodes)} node(s) reachable.")
         return True
 
     consistent = True
@@ -184,21 +187,8 @@ def check_checksums(
     user: str,
     password: str,
 ) -> bool:
-    """Compare MD5 checksums for specified tables across nodes.
-
-    Args:
-        nodes:    List of node short names.
-        tables:   Tables to checksum.
-        dbname:   Database name.
-        user:     PostgreSQL user.
-        password: Password.
-
-    Returns:
-        ``True`` if all checksums match.
-    """
     print("\n--- Checksum Comparison ---")
 
-    # Determine order column per table
     order_columns: dict[str, str] = {
         "tce_tests_logs": "testlog_id",
     }
@@ -225,10 +215,47 @@ def check_checksums(
     return consistent
 
 
-# -- Entry point -----------------------------------------------------------
+def wait_for_mm_convergence(
+    nodes: list[str],
+    tables: list[str],
+    dbname: str,
+    user: str,
+    password: str,
+    max_wait: int = 30,
+) -> bool:
+    """Wait for row counts to converge across all MM nodes."""
+    print(f"\n--- Waiting for MM convergence (max {max_wait}s) ---")
+
+    elapsed = 0
+    while elapsed < max_wait:
+        all_counts: dict[str, dict[str, int]] = {}
+        for node in nodes:
+            params = get_connection_params(node, dbname, user, password)
+            try:
+                all_counts[node] = get_row_counts(params, tables)
+            except Exception:
+                all_counts[node] = {}
+
+        converged = True
+        for table in sorted(tables):
+            values = [all_counts.get(n, {}).get(table, -1) for n in nodes]
+            if len(set(values)) > 1:
+                converged = False
+                break
+
+        if converged:
+            print(f"  Converged after {elapsed}s")
+            return True
+
+        time.sleep(2)
+        elapsed += 2
+        print(f"  Waiting... ({elapsed}s)")
+
+    print(f"  NOT converged after {max_wait}s")
+    return False
+
 
 def main() -> None:
-    """Run post-failover consistency verification."""
     parser = argparse.ArgumentParser(
         description="Post-failover data consistency verification",
     )
@@ -245,9 +272,22 @@ def main() -> None:
         "--nodes",
         nargs="+",
         default=NODES,
-        help="Node short names (default: node1 node2 node3)",
+        help="Node short names",
+    )
+    parser.add_argument(
+        "--topology",
+        default="ms-ring",
+        help="Cluster topology (affects verification strategy)",
+    )
+    parser.add_argument(
+        "--lag-tolerance",
+        type=int,
+        default=30,
+        help="Max seconds to wait for MM convergence (default: 30)",
     )
     args = parser.parse_args()
+
+    is_mm = args.topology in MM_TOPOLOGIES
 
     print("=" * 56)
     print("  Post-Failover Data Consistency Verification")
@@ -255,6 +295,35 @@ def main() -> None:
     print(f"  Nodes:    {', '.join(args.nodes)}")
     print(f"  Database: {args.db}")
     print(f"  Tables:   {', '.join(args.tables)}")
+    print(f"  Topology: {args.topology} (MM={is_mm})")
+
+    if is_mm:
+        print("\n--- Subscription Health Check ---")
+        sub_health = check_subscription_health(
+            args.nodes, args.db, args.user, args.password,
+        )
+        subs_ok = True
+        for node, info in sub_health.items():
+            if "error" in info:
+                print(f"  {node}: ERROR - {info['error']}")
+                subs_ok = False
+            else:
+                status = "OK" if info["inactive"] == 0 else "WARNING"
+                if info["inactive"] > 0:
+                    subs_ok = False
+                print(f"  {node}: [{status}] {info['active']}/{info['total']} active subscriptions")
+                if info.get("errors"):
+                    for err in info["errors"]:
+                        print(f"    ERROR: {err}")
+        if not subs_ok:
+            print("  WARNING: Some subscriptions are inactive. Replication may be stalled.")
+
+        converged = wait_for_mm_convergence(
+            args.nodes, args.tables, args.db, args.user, args.password,
+            max_wait=args.lag_tolerance,
+        )
+        if not converged:
+            print("  Proceeding with row count check despite incomplete convergence...")
 
     rows_ok = check_row_counts(args.nodes, args.tables, args.db, args.user, args.password)
     checksums_ok = check_checksums(args.nodes, args.tables, args.db, args.user, args.password)
@@ -269,6 +338,9 @@ def main() -> None:
             print("    - Row count mismatches found")
         if not checksums_ok:
             print("    - Checksum mismatches found")
+        if is_mm:
+            print("    - Note: MM uses async logical replication; some lag is expected.")
+            print("      Check subscription health above for stalled apply workers.")
         print("=" * 56)
         sys.exit(1)
 

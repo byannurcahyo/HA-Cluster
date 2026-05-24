@@ -197,6 +197,115 @@
     success_msg: "All 6 bidirectional subscriptions are active"
   tags: [logical, mm-triangle, verify]
 
+# ---------------------------------------------------------------------------
+# 4b. Reactivate any inactive subscriptions
+# ---------------------------------------------------------------------------
+- name: "mm-triangle: Detect inactive subscriptions"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT subname FROM pg_stat_subscription WHERE subname LIKE 'sub_%' AND pid IS NULL;"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: inactive_subs
+  changed_when: false
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  tags: [logical, mm-triangle, verify]
+
+- name: "mm-triangle: Display inactive subscriptions"
+  ansible.builtin.debug:
+    msg: "  {{ item.item }}: {{ item.stdout_lines | default([]) | length }} inactive — {{ item.stdout_lines | default([]) | join(', ') }}"
+  loop: "{{ inactive_subs.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  tags: [logical, mm-triangle, verify]
+
+- name: "mm-triangle: Re-enable inactive subscriptions on each node"
+  ansible.builtin.shell: |
+    {% for sub_line in item.stdout_lines %}
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -c "ALTER SUBSCRIPTION {{ sub_line }} ENABLE;"
+    {% endfor %}
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item.item }}"
+  register: reenable_result
+  changed_when: "'ALTER SUBSCRIPTION' in reenable_result.stdout"
+  loop: "{{ inactive_subs.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stdout_lines | default([]) | length > 0
+  run_once: true
+  tags: [logical, mm-triangle, verify]
+
+- name: "mm-triangle: Wait for reactivated subscriptions to acquire PID (30s)"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT COUNT(*) FROM pg_stat_subscription WHERE subname LIKE 'sub_%' AND pid IS NULL;"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: inactive_count
+  until: inactive_count.stdout | trim | int == 0
+  retries: 15
+  delay: 2
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  tags: [logical, mm-triangle, verify]
+
+- name: "mm-triangle: Force-restart stubborn inactive subscriptions"
+  ansible.builtin.shell: |
+    INACTIVE=$(psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT subname FROM pg_stat_subscription WHERE subname LIKE 'sub_%' AND pid IS NULL;")
+    for sub in $INACTIVE; do
+      psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -c "ALTER SUBSCRIPTION $sub DISABLE;"
+      sleep 2
+      psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -c "ALTER SUBSCRIPTION $sub ENABLE;"
+    done
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: force_restart
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  tags: [logical, mm-triangle, verify]
+
+- name: "mm-triangle: Final check — all subscriptions must be active"
+  ansible.builtin.shell: |
+    INACTIVE=$(psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT subname FROM pg_stat_subscription WHERE subname LIKE 'sub_%' AND pid IS NULL;")
+    echo "$INACTIVE"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: final_check
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  tags: [logical, mm-triangle, verify]
+
+- name: "mm-triangle: Assert no inactive subscriptions remain"
+  ansible.builtin.assert:
+    that:
+      - item.stdout | trim | length == 0
+    fail_msg: >-
+      Node {{ item.item }} has inactive subscriptions: {{ item.stdout }}
+      Logical replication will NOT work. Check network connectivity and pg_hba.conf.
+    success_msg: "All subscriptions active on {{ item.item }}"
+  loop: "{{ final_check.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  tags: [logical, mm-triangle, verify]
+
 - name: "mm-triangle: Display subscription status per node"
   ansible.builtin.debug:
     msg: |
@@ -218,7 +327,6 @@
   loop: "{{ groups['db_nodes'] }}"
   loop_control:
     label: "{{ item }}"
-  run_once: true
   tags: [logical, mm-triangle, sequence_sharding]
 
 # ---------------------------------------------------------------------------
@@ -314,3 +422,42 @@
   run_once: true
   when: mm_triangle_ref_counts.stdout | trim | length > 0
   tags: [logical, mm-triangle, verify, convergence]
+
+# ---------------------------------------------------------------------------
+# 4c. Verify pg_subscription_rel state — all subscribed tables must be ready
+# ---------------------------------------------------------------------------
+- name: "mm-triangle: Check pg_subscription_rel for pending table syncs on {{ item }}"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT COUNT(*) FROM pg_subscription_rel WHERE srsubstate != 'r';"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: sub_rel_check
+  changed_when: false
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  tags: [logical, mm-triangle, verify]
+
+- name: "mm-triangle: Report pg_subscription_rel status"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout | default('0') | trim }} pending table syncs"
+  loop: "{{ sub_rel_check.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  tags: [logical, mm-triangle, verify]
+
+- name: "mm-triangle: Warn if table sync is incomplete (expected on fresh deploy before seed)"
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ item.stdout | default('0') | trim }} tables not yet synced on {{ item.item }}.
+      This is expected if schema has not been created yet. Run 'make seed' then refresh subscriptions.
+  loop: "{{ sub_rel_check.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  when: item.stdout | default('0') | trim | int > 0
+  tags: [logical, mm-triangle, verify]

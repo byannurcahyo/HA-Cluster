@@ -59,14 +59,14 @@ report: ## Generate analysis report. make report TOPOLOGY=ms-ring SCENARIO=failo
 	@if [ ! -d venv_reporting ]; then echo "Creating venv_reporting..." && python3 -m venv venv_reporting && ./venv_reporting/bin/pip install -q -r scripts/reporting/requirements.txt; fi
 	PYTHONPATH=. ./venv_reporting/bin/python3 -m scripts.reporting.main --topology $(TOPOLOGY) --scenario $(SCENARIO)
 
-failover-inject: ## Inject failure on node (default: node1). make failover-inject INJECT_NODE=node2
-	cd scripts/failover && bash inject_failure.sh $(INJECT_NODE)
+failover-inject: ## Inject failure on node (default: auto). make failover-inject INJECT_NODE=node2 TOPOLOGY=mm-ring
+	cd scripts/failover && bash auto_inject.sh 0 $(INJECT_NODE) $(TOPOLOGY)
 
-failover-monitor: ## Monitor for recovery and record RTO
-	cd scripts/failover && bash record_rto.sh $$(date +%s)
+failover-monitor: ## Monitor for recovery and record RTO. make failover-monitor TOPOLOGY=mm-ring INJECT_NODE=node1
+	cd scripts/failover && bash record_rto.sh $$(date +%s) $(INJECT_NODE) $(TOPOLOGY)
 
-consistency-check: ## Check data consistency across nodes
-	cd scripts/failover && ../../venv_reporting/bin/python3 verify_consistency.py
+consistency-check: ## Check data consistency across nodes. make consistency-check TOPOLOGY=mm-ring
+	cd scripts/failover && ../../venv_reporting/bin/python3 verify_consistency.py --topology $(TOPOLOGY)
 
 status: ## Quick cluster status
 	cd scripts/utils && bash cluster_status.sh
