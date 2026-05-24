@@ -2,11 +2,11 @@ import http from 'k6/http';
 import { check, sleep } from 'k6';
 import { SharedArray } from 'k6/data';
 import exec from 'k6/execution';
-import { LOGIN_URL } from '../config/env.js';
-import { loginLatency, errorRate } from './metrics.js';
+import { LOGIN_URL, TOPOLOGY } from '../config/env.js';
+import { loginLatency, errorRate, loginFailureRate } from './metrics.js';
 
-// Pre-seeded user credentials (1000 students)
-// Seeder creates: student1..student1000 with password "password123"
+const NUM_DB_NODES = 3;
+
 export const users = new SharedArray('users', function () {
     const userList = [];
     for (let i = 1; i <= 1000; i++) {
@@ -65,6 +65,7 @@ export function login(username, password) {
     });
 
     errorRate.add(ok ? 0 : 1);
+    loginFailureRate.add(ok ? 0 : 1);
 
     return { status, body, cookies: res.cookies };
 }
@@ -80,6 +81,16 @@ export function randomUser() {
 /**
  * Deterministic user assignment per VU to avoid session collisions.
  * With 1000 seeded users and max 1000 VUs, each VU gets a stable account.
+ *
+ * For MM topologies in multi-writer mode, users are partitioned into
+ * ownership domains (shards) aligned with DB nodes. This means:
+ *   students 1-333   → ownership domain node1
+ *   students 334-666 → ownership domain node2
+ *   students 667-1000→ ownership domain node3
+ *
+ * When HAProxy round-robins across all nodes, writes from a user in
+ * domain N may land on any node, but conflicts are reduced because
+ * each user's writes cluster in their ownership domain.
  */
 export function userForVu() {
     if (users.length === 0) {
@@ -88,4 +99,13 @@ export function userForVu() {
     const vuId = exec.vu && exec.vu.idInTest ? exec.vu.idInTest : 1;
     const idx = (vuId - 1) % users.length;
     return users[idx];
+}
+
+/**
+ * Get the ownership node index (0-based) for a given user index.
+ * In MM multi-writer, user writes are partitioned across 3 ownership domains.
+ */
+export function ownershipNodeForUser(userIndex) {
+    const shardSize = Math.ceil(users.length / NUM_DB_NODES);
+    return Math.min(Math.floor(userIndex / shardSize), NUM_DB_NODES - 1);
 }

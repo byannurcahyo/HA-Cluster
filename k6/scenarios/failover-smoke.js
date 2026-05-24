@@ -1,5 +1,7 @@
 import { readHeavyWorkflow } from '../workflows/read_heavy.js';
 import { writeHeavyWorkflow } from '../workflows/write_heavy.js';
+import { getFailoverThresholds } from '../thresholds.js';
+import { TOPOLOGY } from '../config/env.js';
 
 const vus = parseInt(__ENV.VUS || '200', 10);
 
@@ -16,11 +18,10 @@ export const options = {
             gracefulRampDown: '10s',
         },
     },
-    thresholds: {
+    thresholds: Object.assign({}, getFailoverThresholds(TOPOLOGY), {
         http_req_failed: ['rate<0.10'],
         http_req_duration: ['p(95)<5000'],
-        error_rate: ['rate<0.10'],
-    },
+    }),
 };
 
 export default function () {

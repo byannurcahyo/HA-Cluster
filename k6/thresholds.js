@@ -6,24 +6,47 @@
  *   - Error rate < 0.5%
  *   - TPS >= 500
  */
+
 export const globalThresholds = {
-    // HTTP-level thresholds
-    http_req_duration: ['p(95)<1000'],    // 95th percentile under 1 second
-    http_req_failed: ['rate<0.005'],      // Less than 0.5% HTTP failures
-
-    // Custom metric thresholds
-    error_rate: ['rate<0.005'],           // Custom error rate < 0.5%
-    read_latency: ['p(95)<800'],          // Read ops p95 < 800ms
-    write_latency: ['p(95)<1200'],        // Write ops p95 < 1200ms
-    login_latency: ['p(95)<1500'],        // Login p95 < 1500ms
-    read_success_rate: ['rate>0.995'],    // 99.5% read success
-    write_success_rate: ['rate>0.995'],   // 99.5% write success
-
-    // TPS threshold — K6 tracks this as http_reqs
-    // 500 TPS over the test duration is validated via:
-    //   http_reqs count / test duration in seconds >= 500
-    // This is checked in post-analysis rather than as a K6 threshold,
-    // since K6 thresholds don't support rate-per-second on Counters.
+    http_req_duration: ['p(95)<1000'],
+    http_req_failed: ['rate<0.005'],
+    error_rate: ['rate<0.005'],
+    read_latency: ['p(95)<800'],
+    write_latency: ['p(95)<1200'],
+    login_latency: ['p(95)<1500'],
+    read_success_rate: ['rate>0.995'],
+    write_success_rate: ['rate>0.995'],
 };
+
+export const failoverThresholds = {
+    ms: {
+        http_req_duration: ['p(95)<2000'],
+        http_req_failed: ['rate<0.05'],
+        error_rate: ['rate<0.05'],
+        read_success_rate: ['rate>0.95'],
+        write_success_rate: ['rate>0.95'],
+    },
+    mm: {
+        http_req_duration: ['p(95)<3000'],
+        http_req_failed: ['rate<0.10'],
+        error_rate: ['rate<0.10'],
+        read_success_rate: ['rate>0.90'],
+        write_success_rate: ['rate>0.90'],
+    },
+};
+
+export function getFailoverThresholds(topology) {
+    const isMm = topology && topology.startsWith('mm');
+    const specific = isMm ? failoverThresholds.mm : failoverThresholds.ms;
+    return Object.assign({}, globalThresholds, specific);
+}
+
+export function getBaselineThresholds() {
+    return Object.assign({}, globalThresholds, {
+        http_req_duration: ['p(95)<1000'],
+        http_req_failed: ['rate<0.005'],
+        error_rate: ['rate<0.005'],
+    });
+}
 
 export default globalThresholds;

@@ -13,6 +13,8 @@ import {
     totalWrites,
     failedRequests,
     errorRate,
+    examStartFailureRate,
+    answerSubmitFailureRate,
 } from './metrics.js';
 
 // Shared request parameters — timeout prevents VU from hanging indefinitely
@@ -124,6 +126,7 @@ export function startExam(testId) {
 
     writeSuccessRate.add(ok ? 1 : 0);
     errorRate.add(ok ? 0 : 1);
+    examStartFailureRate.add(ok ? 0 : 1);
     if (!ok) failedRequests.add(1);
 
     const state = ok ? parseQuestionState(res.body) : {};
@@ -199,6 +202,7 @@ export function submitAnswer(testId, testLogId, answerIds, nextQuestionId) {
 
     writeSuccessRate.add(ok ? 1 : 0);
     errorRate.add(ok ? 0 : 1);
+    answerSubmitFailureRate.add(ok ? 0 : 1);
     if (!ok) failedRequests.add(1);
 
     const state = ok ? parseQuestionState(res.body) : {};

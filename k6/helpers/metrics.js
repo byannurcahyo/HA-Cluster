@@ -11,3 +11,6 @@ export const totalReads = new Counter('total_reads');
 export const totalWrites = new Counter('total_writes');
 export const activeSessions = new Gauge('active_sessions');
 
+export const loginFailureRate = new Rate('login_failure_rate');
+export const examStartFailureRate = new Rate('exam_start_failure_rate');
+export const answerSubmitFailureRate = new Rate('answer_submit_failure_rate');

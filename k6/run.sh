@@ -11,6 +11,10 @@ INJECT_NODE="auto"
 DOMAIN="byannurcahyo.my.id"
 PATRONI_PORT=8008
 DB_NODES=("node1" "node2" "node3")
+PG_PASSWORD="Ooyaeboo7nahphog"
+PG_USER="postgres"
+PG_DB="tcexam"
+PG_PORT=5432
 AUTO_INJECT_PID=""
 DID_INJECT=false
 
@@ -150,6 +154,50 @@ echo "========================================"
 echo " Test complete. Results: $OUTPUT_FILE"
 echo "========================================"
 
+if [[ "$SCENARIO" != "failover"* ]] && [[ "$TOPOLOGY" == mm-* ]]; then
+    echo ""
+    echo "========================================"
+    echo " Post-Baseline Replication Health Check"
+    echo "========================================"
+    echo "Checking subscription status across all nodes..."
+    ALL_ACTIVE=true
+    for node in "${DB_NODES[@]}"; do
+        SUB_STATUS=$(ssh "root@${node}.${DOMAIN}" \
+            "psql -U postgres -d tcexam -t -A -c \"SELECT subname, CASE WHEN pid IS NOT NULL THEN 'active' ELSE 'inactive' END FROM pg_stat_subscription WHERE subname LIKE 'sub_%%' ORDER BY subname;\"" 2>/dev/null || echo "unreachable")
+        echo "  ${node}:"
+        echo "$SUB_STATUS" | while IFS= read -r line; do
+            [[ -n "$line" ]] && echo "    $line"
+        done
+        if echo "$SUB_STATUS" | grep -q "inactive"; then
+            ALL_ACTIVE=false
+        fi
+    done
+
+    if [[ "$ALL_ACTIVE" != "true" ]]; then
+        echo ""
+        echo "  WARNING: Some subscriptions are INACTIVE!"
+        echo "  Logical replication is NOT working properly."
+        echo "  Data written to the primary node will NOT propagate to other nodes."
+    else
+        echo "  All subscriptions active."
+    fi
+
+    echo ""
+    echo "Checking row count parity..."
+    VENV_PY="../venv_reporting/bin/python3"
+    if [[ -x "$VENV_PY" ]]; then
+        PG_PASSWORD="$(cd ../ansible && ansible localhost -m debug -a "var=postgresql_superuser_password" -e "@vault/secrets.yml" --vault-password-file .vault-password 2>/dev/null | grep '"postgresql_superuser_password"' | head -1 | sed "s/.*: \"//" | sed 's/".*//')" || true
+        if [[ -n "$PG_PASSWORD" ]]; then
+            PG_PASSWORD="$PG_PASSWORD" "$VENV_PY" ../scripts/failover/verify_consistency.py --user postgres --db tcexam --topology "$TOPOLOGY" --lag-tolerance 10 || true
+        else
+            echo "  WARNING: Could not extract PG password from vault. Skipping."
+        fi
+    else
+        echo "  WARNING: venv_reporting not found. Skipping."
+    fi
+    echo "========================================"
+fi
+
 if [[ "$SCENARIO" == "failover-smoke" ]]; then
     echo ""
     echo "█ FAILOVER SMOKE RESULTS"
@@ -198,10 +246,114 @@ if [[ "$DID_INJECT" == "true" ]]; then
         echo "  ${node}: role=${ROLE}  state=${STATE}"
     done
 
+    IS_MM=false
+    if [[ "$TOPOLOGY" == mm-* ]]; then
+        IS_MM=true
+    fi
+
+    if [[ "$IS_MM" == "true" ]]; then
+        echo ""
+        echo "Cleaning up stale replication slots on all nodes..."
+        for node in "${DB_NODES[@]}"; do
+            ssh "root@${node}.${DOMAIN}" \
+                "psql -U postgres -d tcexam -c \"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name LIKE 'sub_%%' AND active = false;\"" 2>/dev/null || true
+        done
+
+        echo "Reactivating inactive logical replication subscriptions..."
+        for node in "${DB_NODES[@]}"; do
+            INACTIVE=$(ssh "root@${node}.${DOMAIN}" \
+                "psql -U postgres -d tcexam -t -A -c \"SELECT s.subname, s.subconninfo, s.subpublications[1] FROM pg_subscription s LEFT JOIN pg_stat_subscription ps ON s.subname = ps.subname WHERE s.subname LIKE 'sub_%%' AND ps.pid IS NULL;\"" 2>/dev/null || true)
+            if [[ -n "$INACTIVE" ]]; then
+                while IFS='|' read -r sub_name conn_info publication; do
+                    sub_name=$(echo "$sub_name" | xargs)
+                    conn_info=$(echo "$conn_info" | xargs)
+                    publication=$(echo "$publication" | xargs | tr -d '{}')
+                    if [[ -z "$sub_name" ]]; then continue; fi
+                    echo "  ${node}: Recreating ${sub_name}..."
+                    ssh "root@${node}.${DOMAIN}" \
+                        "psql -U postgres -d tcexam <<'EOSQL'
+ALTER SUBSCRIPTION ${sub_name} DISABLE;
+ALTER SUBSCRIPTION ${sub_name} SET (slot_name = NONE);
+DROP SUBSCRIPTION IF EXISTS ${sub_name};
+EOSQL
+" 2>/dev/null || true
+                    ssh "root@${node}.${DOMAIN}" \
+                        "psql -U postgres -d tcexam -c \"CREATE SUBSCRIPTION ${sub_name} CONNECTION '${conn_info}' PUBLICATION ${publication} WITH (copy_data = false, origin = none);\"" 2>&1 || true
+                done <<< "$INACTIVE"
+            fi
+        done
+        echo "Waiting 10s for subscriptions to reconnect..."
+        sleep 10
+
+        echo "Verifying all subscriptions (retrying any still inactive)..."
+        for attempt in 1 2 3; do
+            STILL_INACTIVE=false
+            for node in "${DB_NODES[@]}"; do
+                INACTIVE2=$(ssh "root@${node}.${DOMAIN}" \
+                    "psql -U postgres -d tcexam -t -A -c \"SELECT s.subname, s.subconninfo, s.subpublications[1] FROM pg_subscription s LEFT JOIN pg_stat_subscription ps ON s.subname = ps.subname WHERE s.subname LIKE 'sub_%%' AND ps.pid IS NULL;\"" 2>/dev/null || true)
+                if [[ -n "$INACTIVE2" ]]; then
+                    STILL_INACTIVE=true
+                    while IFS='|' read -r sub_name conn_info publication; do
+                        sub_name=$(echo "$sub_name" | xargs)
+                        conn_info=$(echo "$conn_info" | xargs)
+                        publication=$(echo "$publication" | xargs | tr -d '{}')
+                        [[ -z "$sub_name" ]] && continue
+                        echo "  ${node}: Retry ${attempt} - Recreating ${sub_name}..."
+                        ssh "root@${node}.${DOMAIN}" \
+                            "psql -U postgres -d tcexam <<'EOSQL2'
+ALTER SUBSCRIPTION ${sub_name} DISABLE;
+ALTER SUBSCRIPTION ${sub_name} SET (slot_name = NONE);
+DROP SUBSCRIPTION IF EXISTS ${sub_name};
+EOSQL2
+" 2>/dev/null || true
+                        sleep 2
+                        ssh "root@${node}.${DOMAIN}" \
+                            "psql -U postgres -d tcexam -c \"CREATE SUBSCRIPTION ${sub_name} CONNECTION '${conn_info}' PUBLICATION ${publication} WITH (copy_data = false, origin = none);\"" 2>&1 || true
+                    done <<< "$INACTIVE2"
+                fi
+            done
+            [[ "$STILL_INACTIVE" == "false" ]] && break
+            sleep 5
+        done
+
+        echo "Ensuring full mesh (each node has subs to all others)..."
+        for node in "${DB_NODES[@]}"; do
+            for other_node in "${DB_NODES[@]}"; do
+                [[ "$node" == "$other_node" ]] && continue
+                expected_sub="sub_${node}_from_${other_node}"
+                exists=$(ssh "root@${node}.${DOMAIN}" \
+                    "psql -U postgres -d tcexam -t -A -c \"SELECT COUNT(*) FROM pg_subscription WHERE subname = '${expected_sub}';\"" 2>/dev/null || echo "0")
+                if [[ "$(echo "$exists" | xargs)" == "0" ]]; then
+                    echo "  ${node}: Creating missing ${expected_sub}..."
+                    ssh "root@${other_node}.${DOMAIN}" \
+                        "psql -U postgres -d tcexam -c \"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = '${expected_sub}' AND active = false;\"" 2>/dev/null || true
+                    ssh "root@${node}.${DOMAIN}" \
+                        "psql -U postgres -d tcexam -c \"CREATE SUBSCRIPTION ${expected_sub} CONNECTION 'host=${other_node}.${DOMAIN} port=${PG_PORT} dbname=${PG_DB} user=${PG_USER} password=${PG_PASSWORD}' PUBLICATION pub_${other_node} WITH (copy_data = false, origin = none);\"" 2>&1 || true
+                fi
+            done
+        done
+        sleep 5
+
+        echo "Subscription status after reactivation:"
+        for node in "${DB_NODES[@]}"; do
+            STATUS=$(ssh "root@${node}.${DOMAIN}" \
+                "psql -U postgres -d tcexam -t -A -c \"SELECT subname, CASE WHEN pid IS NOT NULL THEN 'active' ELSE 'inactive' END FROM pg_stat_subscription WHERE subname LIKE 'sub_%%' ORDER BY subname;\"" 2>/dev/null || echo "  unreachable")
+            echo "  ${node}:"
+            echo "$STATUS" | while IFS= read -r line; do
+                [[ -n "$line" ]] && echo "    $line"
+            done
+        done
+    fi
+
     echo ""
-    echo "Note: Injected node rejoined as REPLICA."
-    echo "  Primary stays on the node elected during failover."
-    echo "  To force primary back: patronictl switchover --force"
+    if [[ "$IS_MM" == "true" ]]; then
+        echo "Note: MM topology — injected node rejoins as PRIMARY."
+        echo "  All nodes are independent primaries with logical replication."
+    else
+        echo "Note: Injected node rejoined as REPLICA."
+        echo "  Primary stays on the node elected during failover."
+        echo "  To force primary back: patronictl switchover --force"
+    fi
     
     echo "========================================"
 
@@ -209,12 +361,20 @@ if [[ "$DID_INJECT" == "true" ]]; then
     echo "========================================"
     echo " Failover Results Summary"
     echo "========================================"
-    FAILOVER_LOG="../docs/results/failover/${TOPOLOGY}_failover.log"
-    if [[ -f "$FAILOVER_LOG" ]]; then
+    FAILOVER_LOG_DIR="../docs/results/failover"
+    LATEST_LOG=$(ls -t "${FAILOVER_LOG_DIR}/${TOPOLOGY}_failover_"*.log 2>/dev/null | head -1)
+    if [[ -n "$LATEST_LOG" && -f "$LATEST_LOG" ]]; then
         echo ""
-        grep -E "^(FAILURE_INJECTED|RECOVERY_DETECTED|TEST_PARAMS):" "$FAILOVER_LOG" | tail -3
+        echo "  Log: $(basename "$LATEST_LOG")"
+        grep -E "^(FAILURE_INJECTED|RECOVERY_DETECTED):" "$LATEST_LOG" | tail -2
     else
-        echo "  Failover log not found."
+        LEGACY_LOG="${FAILOVER_LOG_DIR}/${TOPOLOGY}_failover.log"
+        if [[ -f "$LEGACY_LOG" ]]; then
+            echo ""
+            grep -E "^(FAILURE_INJECTED|RECOVERY_DETECTED):" "$LEGACY_LOG" | tail -2
+        else
+            echo "  Failover log not found."
+        fi
     fi
 
     echo ""
@@ -225,7 +385,7 @@ if [[ "$DID_INJECT" == "true" ]]; then
     if [[ -x "$VENV_PY" ]]; then
         PG_PASSWORD="$(cd ../ansible && ansible localhost -m debug -a "var=postgresql_superuser_password" -e "@vault/secrets.yml" --vault-password-file .vault-password 2>/dev/null | grep '"postgresql_superuser_password"' | head -1 | sed "s/.*: \"//" | sed 's/".*//')" || true
         if [[ -n "$PG_PASSWORD" ]]; then
-            PG_PASSWORD="$PG_PASSWORD" "$VENV_PY" ../scripts/failover/verify_consistency.py --user postgres --db tcexam
+            PG_PASSWORD="$PG_PASSWORD" "$VENV_PY" ../scripts/failover/verify_consistency.py --user postgres --db tcexam --topology "$TOPOLOGY"
         else
             echo "  WARNING: Could not extract PG password from vault. Skipping consistency check."
             echo "  Run manually: PG_PASSWORD=<pass> make consistency-check"
