@@ -7,7 +7,7 @@ import {
     submitAnswer,
     endExam,
 } from '../helpers/exam.js';
-import { activeSessions } from '../helpers/metrics.js';
+import { activeSessions, userOwnerNode } from '../helpers/metrics.js';
 
 const ITERATIONS_PER_SESSION = 20;
 const READ_RATIO = 0.6;
@@ -45,6 +45,10 @@ export function writeHeavyWorkflow() {
 
     sessionActive = true;
     activeSessions.add(1);
+
+    // Record user-to-node affinity for observability
+    userOwnerNode.add(user.ownerNode);
+
     sleep(Math.random() + 0.5);
 
     // 2. List exams

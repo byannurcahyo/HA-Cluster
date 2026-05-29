@@ -6,7 +6,7 @@ import {
     submitAnswer,
     endExam,
 } from '../helpers/exam.js';
-import { activeSessions } from '../helpers/metrics.js';
+import { activeSessions, userOwnerNode } from '../helpers/metrics.js';
 
 const TEST_ID = '1';
 const START_EXAM_RETRIES = 5;
@@ -50,6 +50,10 @@ export function readHeavyWorkflow() {
 
     sessionActive = true;
     activeSessions.add(1);
+
+    // Record user-to-node affinity for observability
+    userOwnerNode.add(user.ownerNode);
+
     sleep(Math.random() * 2 + 1);
 
     const listResult = listExams();

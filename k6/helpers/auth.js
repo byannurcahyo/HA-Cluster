@@ -94,11 +94,12 @@ export function randomUser() {
  */
 export function userForVu() {
     if (users.length === 0) {
-        return { username: 'student1', password: 'password123' };
+        return { username: 'student1', password: 'password123', userIndex: 0, ownerNode: 0 };
     }
     const vuId = exec.vu && exec.vu.idInTest ? exec.vu.idInTest : 1;
     const idx = (vuId - 1) % users.length;
-    return users[idx];
+    const ownerNode = ownershipNodeForUser(idx);
+    return { ...users[idx], userIndex: idx, ownerNode };
 }
 
 /**

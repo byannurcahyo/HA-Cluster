@@ -14,3 +14,7 @@ export const activeSessions = new Gauge('active_sessions');
 export const loginFailureRate = new Rate('login_failure_rate');
 export const examStartFailureRate = new Rate('exam_start_failure_rate');
 export const answerSubmitFailureRate = new Rate('answer_submit_failure_rate');
+
+// Tracks which owner node (0, 1, 2) each VU is assigned to.
+// Recorded once per VU iteration for user-to-node distribution observability.
+export const userOwnerNode = new Trend('user_owner_node', true);

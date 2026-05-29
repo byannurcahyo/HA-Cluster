@@ -115,6 +115,13 @@ elif [[ "$SCENARIO" == "failover" ]]; then
 elif [[ "$SCENARIO" == "failover-smoke" ]]; then
     echo " Duration : 30s ramp-up + 9m sustained + 30s ramp-down = ~10m total"
     echo " Failure  : Auto-inject at t=${INJECT_AT}m (auto-detect primary)"
+elif [[ "$SCENARIO" == "stress" ]]; then
+    echo " Duration : 4x(5m ramp + 10m plateau) + 5m ramp-down = 65m total"
+    echo " VU Peaks : 500 → 1000 → 1500 → 2000"
+    echo " Workload : 60% read-heavy / 40% write-heavy"
+    if [[ "$TOPOLOGY" == mm-* ]]; then
+        echo " Mode     : multi-writer (all DB nodes accept writes)"
+    fi
 fi
 
 echo " Output   : $OUTPUT_FILE"
@@ -219,6 +226,24 @@ elif [[ "$SCENARIO" == "failover" ]]; then
     echo "    \"vus\": ${VUS},"
     echo "    \"duration_total_min\": 45,"
     echo "    \"rto_note\": \"RTO is measured by auto_inject.sh via Patroni /primary polling. See {topology}_failover.log.\""
+    echo "  }"
+    echo "}"
+elif [[ "$SCENARIO" == "stress" ]]; then
+    echo ""
+    echo "█ STRESS RESULTS"
+    echo ""
+    echo "{"
+    echo "  \"stress\": {"
+    echo "    \"vus_peak\": 2000,"
+    echo "    \"vu_stages\": [500, 1000, 1500, 2000],"
+    echo "    \"duration_total_min\": 65,"
+    echo "    \"workload\": \"60% read-heavy / 40% write-heavy\","
+    echo "    \"abort_on_fail\": \"p95>5000ms or error>5% for 30s\","
+    if [[ "$TOPOLOGY" == mm-* ]]; then
+        echo "    \"mm_mode\": \"multi-writer\","
+        echo "    \"mm_thresholds\": \"p95<2000ms, error<10%, success>90%\","
+    fi
+    echo "    \"output\": \"$OUTPUT_FILE\""
     echo "  }"
     echo "}"
 fi
