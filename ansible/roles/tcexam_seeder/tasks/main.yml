@@ -355,43 +355,37 @@
   debug:
     msg: "{{ seeder_result.stdout_lines | default(['No output']) }}"
 
-# ------------------------------------------------------------------
-# Step 8: Refresh logical replication subscriptions (MM only)
-# Strategy: disable cross-subs, sync from writer only, then re-enable
-# ------------------------------------------------------------------
-- name: "Step 8: Disable cross-subscriptions on writer node"
+- name: "Step 8.1: Disable all subscriptions on all nodes"
   ansible.builtin.shell: |
-    PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
+    PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
     DO $$
     DECLARE
       sub_rec RECORD;
     BEGIN
       FOR sub_rec IN SELECT subname FROM pg_subscription LOOP
         EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' DISABLE';
-        RAISE NOTICE 'Disabled % on writer', sub_rec.subname;
+        RAISE NOTICE 'Disabled % on {{ item }}', sub_rec.subname;
       END LOOP;
     END $$;
     EOSQL
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
   run_once: true
   changed_when: true
   when: topology in ['mm-ring', 'mm-triangle']
 
-- name: "Step 8: Disable cross-subscriptions and truncate on {{ item }}"
+- name: "Step 8.2: Truncate all public tables on {{ item }}"
   ansible.builtin.shell: |
     PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
     DO $$
     DECLARE
-      sub_rec RECORD;
       tbl_rec RECORD;
     BEGIN
-      FOR sub_rec IN SELECT subname FROM pg_subscription WHERE subname NOT LIKE '%from_{{ groups['db_nodes'][0] }}%' LOOP
-        EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' DISABLE';
-        RAISE NOTICE 'Disabled %', sub_rec.subname;
-      END LOOP;
       FOR tbl_rec IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
         EXECUTE 'TRUNCATE TABLE ' || quote_ident(tbl_rec.tablename) || ' CASCADE';
       END LOOP;
-      RAISE NOTICE 'Truncated all public tables';
+      RAISE NOTICE 'Truncated all public tables on {{ item }}';
     END $$;
     EOSQL
   loop: "{{ groups['db_nodes'][1:] }}"
@@ -401,14 +395,15 @@
   changed_when: true
   when: topology in ['mm-ring', 'mm-triangle']
 
-- name: "Step 8: Refresh writer subscription on {{ item }}"
-  ansible.builtin.shell: >
-    PGPASSWORD='{{ postgresql_superuser_password }}' psql
-    -h {{ hostvars[item]['ansible_host'] }}
-    -p {{ postgresql_port }}
-    -U {{ postgresql_superuser }}
-    -d {{ tcexam_db_name }}
-    -c "ALTER SUBSCRIPTION sub_{{ item }}_from_{{ groups['db_nodes'][0] }} REFRESH PUBLICATION;"
+- name: "Step 8.3: Drop and recreate from_node1 subscription on {{ item }}"
+  ansible.builtin.shell: |
+    PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
+    DROP SUBSCRIPTION IF EXISTS sub_{{ item }}_from_{{ groups['db_nodes'][0] }};
+    CREATE SUBSCRIPTION sub_{{ item }}_from_{{ groups['db_nodes'][0] }}
+      CONNECTION 'host={{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} port={{ postgresql_port }} dbname={{ tcexam_db_name }} user={{ postgresql_superuser }} password={{ postgresql_superuser_password }}'
+      PUBLICATION pub_{{ groups['db_nodes'][0] }}
+      WITH (origin = none, copy_data = true);
+    EOSQL
   loop: "{{ groups['db_nodes'][1:] }}"
   loop_control:
     label: "{{ item }}"
@@ -416,16 +411,61 @@
   changed_when: true
   when: topology in ['mm-ring', 'mm-triangle']
 
-- name: "Step 8: Wait for writer→subscriber table sync on {{ item }}"
+- name: "Step 8.4: Wait for initial table sync on {{ item }}"
   ansible.builtin.shell: >
     PGPASSWORD='{{ postgresql_superuser_password }}' psql
     -h {{ hostvars[item]['ansible_host'] }}
     -p {{ postgresql_port }}
     -U {{ postgresql_superuser }}
     -d {{ tcexam_db_name }}
-    -t -A -c "SELECT COUNT(*) FROM pg_subscription_rel sr JOIN pg_subscription s ON sr.srsubid = s.oid WHERE s.subname LIKE '%from_{{ groups['db_nodes'][0] }}%' AND sr.srsubstate != 'r';"
-  register: sync_check
-  until: sync_check.stdout | trim | int == 0
+    -t -A -c "SELECT COUNT(*) FROM pg_subscription_rel sr JOIN pg_subscription s ON sr.srsubid = s.oid WHERE s.subname = 'sub_{{ item }}_from_{{ groups['db_nodes'][0] }}' AND sr.srsubstate != 'r';"
+  register: step8_sync_check
+  until: step8_sync_check.stdout | trim | int == 0
+  retries: 120
+  delay: 5
+  loop: "{{ groups['db_nodes'][1:] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  changed_when: false
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8.5: Verify tce_users row counts match between node1 and {{ item }}"
+  ansible.builtin.shell: |
+    NODE1_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
+    {{ item | upper }}_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
+    echo "node1=$NODE1_COUNT {{ item }}=${{ item | upper }}_COUNT"
+    [ "$NODE1_COUNT" -gt 0 ] && [ "$NODE1_COUNT" = "${{ item | upper }}_COUNT" ]
+  register: step8_row_check
+  loop: "{{ groups['db_nodes'][1:] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  changed_when: false
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8.5: Display row count verification"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout | default('SKIPPED') }}"
+  loop: "{{ step8_row_check.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8.5b: Check from_node1 subscription rels ready on {{ item }}"
+  ansible.builtin.shell: >
+    PGPASSWORD='{{ postgresql_superuser_password }}' psql
+    -h {{ hostvars[item]['ansible_host'] }}
+    -p {{ postgresql_port }}
+    -U {{ postgresql_superuser }}
+    -d {{ tcexam_db_name }}
+    -t -A -c "SELECT COUNT(*) FROM pg_subscription_rel sr
+    JOIN pg_subscription s ON sr.srsubid = s.oid
+    WHERE s.subname = 'sub_{{ item }}_from_{{ groups['db_nodes'][0] }}'
+    AND sr.srsubstate != 'r';"
+  register: step8_rels_ready
+  until: step8_rels_ready.stdout | trim | int == 0
   retries: 60
   delay: 5
   loop: "{{ groups['db_nodes'][1:] }}"
@@ -435,27 +475,66 @@
   changed_when: false
   when: topology in ['mm-ring', 'mm-triangle']
 
-- name: "Step 8: Verify tce_users data propagated from writer"
-  ansible.builtin.shell: |
-    REF_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
-    echo "node1=$REF_COUNT"
-    [ "$REF_COUNT" -gt 0 ]
-  register: node1_data_check
+- name: "Step 8.5b: Check from_node1 apply errors on {{ item }}"
+  ansible.builtin.shell: >
+    PGPASSWORD='{{ postgresql_superuser_password }}' psql
+    -h {{ hostvars[item]['ansible_host'] }}
+    -p {{ postgresql_port }}
+    -U {{ postgresql_superuser }}
+    -d {{ tcexam_db_name }}
+    -t -A -c "SELECT COALESCE(apply_error_count, 0)
+    FROM pg_stat_subscription_stats
+    WHERE subname = 'sub_{{ item }}_from_{{ groups['db_nodes'][0] }}';"
+  register: step8_apply_errors
+  until: (step8_apply_errors.stdout | trim | int) == 0
+  retries: 60
+  delay: 5
+  loop: "{{ groups['db_nodes'][1:] }}"
+  loop_control:
+    label: "{{ item }}"
   run_once: true
   changed_when: false
   when: topology in ['mm-ring', 'mm-triangle']
 
-- name: "Step 8: Re-enable cross-subscriptions on {{ item }}"
+- name: "Step 8.5b: Display subscription sync status"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: rels={{ item.stdout | default('?') }}"
+  loop: "{{ step8_rels_ready.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8.5b: Display apply error status"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: apply_errors={{ item.stdout | default('?') }}"
+  loop: "{{ step8_apply_errors.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8.6: Re-enable cross-subscriptions on {{ item }}"
   ansible.builtin.shell: |
     PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
     DO $$
     DECLARE
       sub_rec RECORD;
+      slot_exists BOOLEAN;
     BEGIN
       FOR sub_rec IN SELECT subname FROM pg_subscription WHERE subname NOT LIKE '%from_{{ groups['db_nodes'][0] }}%' LOOP
-        EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' ENABLE';
-        EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' REFRESH PUBLICATION';
-        RAISE NOTICE 'Re-enabled %', sub_rec.subname;
+        -- Check that the replication slot exists before re-enabling
+        SELECT EXISTS(
+          SELECT 1 FROM pg_replication_slots
+          WHERE slot_name = sub_rec.subname
+        ) INTO slot_exists;
+
+        IF slot_exists THEN
+          EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' ENABLE';
+          RAISE NOTICE 'Re-enabled % on {{ item }}', sub_rec.subname;
+        ELSE
+          RAISE WARNING 'Slot missing for %, skipping re-enable on {{ item }}', sub_rec.subname;
+        END IF;
       END LOOP;
     END $$;
     EOSQL
@@ -466,7 +545,7 @@
   changed_when: true
   when: topology in ['mm-ring', 'mm-triangle']
 
-- name: "Step 8: Re-enable writer cross-subscriptions"
+- name: "Step 8.7: Re-enable all subscriptions on node1"
   ansible.builtin.shell: |
     PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
     DO $$
@@ -475,8 +554,7 @@
     BEGIN
       FOR sub_rec IN SELECT subname FROM pg_subscription LOOP
         EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' ENABLE';
-        EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' REFRESH PUBLICATION';
-        RAISE NOTICE 'Re-enabled % on writer', sub_rec.subname;
+        RAISE NOTICE 'Re-enabled % on node1', sub_rec.subname;
       END LOOP;
     END $$;
     EOSQL
@@ -484,14 +562,50 @@
   changed_when: true
   when: topology in ['mm-ring', 'mm-triangle']
 
-- name: "Step 8: Verify data propagated to all MM nodes"
+- name: "Step 8.8: Wait for row count convergence on {{ item }}"
   ansible.builtin.shell: |
-    REF_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
+    NODE1_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
     THIS_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
-    echo "node1=$REF_COUNT {{ item }}=$THIS_COUNT"
-    [ "$REF_COUNT" = "$THIS_COUNT" ]
-  register: convergence_check
+    DISABLED=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "
+      SELECT COUNT(*) FROM pg_subscription WHERE subenabled = false;")
+
+    echo "{{ item }}: node1=$NODE1_COUNT this=$THIS_COUNT disabled=$DISABLED"
+
+    if [ "$NODE1_COUNT" != "$THIS_COUNT" ]; then
+      echo "PENDING: row count mismatch (node1=$NODE1_COUNT, {{ item }}=$THIS_COUNT)"
+      exit 1
+    fi
+
+    echo "OK: row counts converged ({{ item }}=$THIS_COUNT)"
+  register: step8_convergence
+  until: step8_convergence.rc == 0
+  retries: 30
+  delay: 10
   loop: "{{ groups['db_nodes'][1:] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  changed_when: false
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8.8: Display convergence status"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout | default('SKIPPED') }}"
+  loop: "{{ step8_convergence.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8.9: Verify all subscriptions active and no apply errors"
+  ansible.builtin.shell: |
+    TOTAL=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM pg_subscription;")
+    DISABLED=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM pg_subscription WHERE subenabled = false;")
+    ERRORS=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COALESCE(SUM(CASE WHEN subname IS NOT NULL THEN 1 END), 0) FROM pg_stat_subscription_stats WHERE apply_error_count > 0;")
+    echo "{{ item }}: total=$TOTAL disabled=$DISABLED apply_errors=$ERRORS"
+    [ "$DISABLED" = "0" ] && [ "$ERRORS" = "0" ]
+  register: step8_sub_health
+  loop: "{{ groups['db_nodes'] }}"
   loop_control:
     label: "{{ item }}"
   run_once: true
@@ -499,10 +613,33 @@
   ignore_errors: true
   when: topology in ['mm-ring', 'mm-triangle']
 
-- name: "Step 8: Display convergence status"
+- name: "Step 8.9: Display subscription health"
   ansible.builtin.debug:
     msg: "{{ item.item }}: {{ item.stdout | default('SKIPPED') }}"
-  loop: "{{ convergence_check.results | default([]) }}"
+  loop: "{{ step8_sub_health.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8.10: Final row count check across all nodes"
+  ansible.builtin.shell: |
+    NODE1_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
+    THIS_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
+    echo "node1=$NODE1_COUNT {{ item }}=$THIS_COUNT"
+    [ "$NODE1_COUNT" = "$THIS_COUNT" ] && [ "$NODE1_COUNT" -gt 0 ]
+  register: step8_final_check
+  loop: "{{ groups['db_nodes'][1:] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  changed_when: false
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "Step 8.10: Display final convergence status"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout | default('SKIPPED') }}"
+  loop: "{{ step8_final_check.results | default([]) }}"
   loop_control:
     label: "{{ item.item }}"
   run_once: true
