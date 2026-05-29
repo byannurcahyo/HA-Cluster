@@ -71,6 +71,70 @@
   tags: [logical, mm-triangle]
 
 # ---------------------------------------------------------------------------
+# 2.5. Clean up stale replication slots on all nodes
+#      Stale inactive slots from previous deployments prevent CREATE SUBSCRIPTION
+#      from creating new slots with the same name
+# ---------------------------------------------------------------------------
+- name: "mm-triangle: DROP all inactive replication slots on all nodes"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE NOT active;"
+  become: true
+  become_user: postgres
+  register: _cleanup_slots
+  changed_when: "'pg_drop_replication_slot' in _cleanup_slots.stdout | default('')"
+  failed_when: false
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  delegate_to: "{{ item }}"
+  when: inventory_hostname == groups['db_nodes'][0]
+  tags: [logical, mm-triangle]
+
+- name: "mm-triangle: Drop all existing subscriptions on all nodes"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} c "
+    DO &&
+    DECLARE r RECORD;
+    BEGIN
+      FOR r IN SELECT subname FROM pg_subscription LOOP
+        BEGIN
+          EXECUTE 'ALTER SUBSCRIPTION ' || r.subname || ' DISABLE';
+          EXECUTE 'DROP SUBSCRIPTION ' || r.subname;
+        EXCEPTION WHEN OTHERS THEN
+          EXECUTE 'ALTER SUBSCRIPTION ' || r.subname || ' SET (slot_name = NONE)';
+          EXECUTE 'DROP SUBSCRIPTION ' || r.subname;
+        END;
+      END LOOP;
+    END $$;"
+  become: true
+  become_user: postgres
+  register: _cleanup_subs
+  changed_when: "'DROP SUBSCRIPTION' in (_cleanup_subs.stderr | default(''))"
+  failed_when: false
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  delegate_to: "{{ item }}"
+  when: inventory_hostname == groups['db_nodes'][0]
+  tags: [logical, mm-triangle]
+
+- name: "mm-triangle: Re-drop all inactive slots after subscription cleanup"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE NOT active;"
+  become: true
+  become_user: postgres
+  register: _cleanup_slots2
+  changed_when: "'pg_drop_replication_slot' in (_cleanup_slots2.stdout | default(''))"
+  failed_when: false
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  delegate_to: "{{ item }}"
+  when: inventory_hostname == groups['db_nodes'][0]
+  tags: [logical, mm-triangle]
+  
 # 3. Create all 6 bidirectional subscriptions
 #    Each node subscribes from the other 2 nodes.
 # ---------------------------------------------------------------------------

@@ -1,70 +1,166 @@
 -- Sequence sharding for Multi-Master topology
 -- Node: {{ node_name }}  |  Node index: {{ node_index }}  |  Total nodes: {{ total_nodes }}
 --
--- Each node gets a unique increment stride and offset to prevent
--- primary-key collisions when multiple primaries insert concurrently.
---   node1: INCREMENT=3, START=1  → 1, 4, 7, 10, ...
---   node2: INCREMENT=3, START=2  → 2, 5, 8, 11, ...
---   node3: INCREMENT=3, START=3  → 3, 6, 9, 12, ...
+-- Dynamic START calculation prevents PK violations when switching
+-- from single-writer to multi-writer with existing data.
 --
--- Applied AFTER subscriptions are established so that new rows
--- replicated from peers use the correct sharded stride.
+-- For each owned sequence, we:
+--   1. Find the owning table+column via pg_depend (deptype='a')
+--   2. Get MAX(id) from that table
+--   3. Calculate the first safe value > max_id that satisfies the modulo pattern
+--   4. ALTER SEQUENCE with RESTART WITH the calculated value
+--   5. Verify by calling nextval() and checking the modulo
 --
--- NOTE: ALTER SEQUENCE does not affect existing rows; it only changes
---       the behaviour of future nextval() calls.
+-- Modulo pattern (total_nodes=3):
+--   node1 (index=1): values ≡ 1 (mod 3) → 1, 4, 7, 10, ...
+--   node2 (index=2): values ≡ 2 (mod 3) → 2, 5, 8, 11, ...
+--   node3 (index=3): values ≡ 0 (mod 3) → 3, 6, 9, 12, ...
 --
--- Skip if multi-writer mode is not active (mm_write_mode != 'multi-writer')
+-- Formula: given max_id, remainder = node_index % total_nodes
+--   candidate = max_id + 1
+--   gap = (remainder - candidate % total + total) % total
+--   START = candidate + gap
 
 {% if _seq_mm_write_mode == 'multi-writer' %}
 
--- Collect all sequences owned by serial/bigserial columns in the public schema
 DO $$
 DECLARE
-    seq_record RECORD;
-    inc_val INTEGER := {{ total_nodes }};
-    start_val INTEGER := {{ node_index }};
+    seq_record  RECORD;
+    v_max_id    BIGINT;
+    v_candidate BIGINT;
+    v_start     BIGINT;
+    v_remainder INTEGER;
+    v_inc       INTEGER := {{ total_nodes }};
+    v_node_idx  INTEGER := {{ node_index }};
+    v_total     INTEGER := {{ total_nodes }};
+    v_next      BIGINT;
+    v_exp_rem   BIGINT;
 BEGIN
+    v_remainder := v_node_idx % v_total;
+
     FOR seq_record IN
-        SELECT c.relname AS seq_name
-        FROM pg_class c
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE c.relkind = 'S'              -- sequences only
-          AND n.nspname = 'public'
-        ORDER BY c.relname
+        SELECT
+            s.oid     AS seq_oid,
+            s.relname AS seq_name,
+            t.relname AS table_name,
+            a.attname AS col_name
+        FROM pg_class s
+        JOIN pg_namespace ns ON ns.oid = s.relnamespace
+        LEFT JOIN pg_depend d
+            ON  d.objid   = s.oid
+            AND d.classid = 'pg_class'::regclass
+            AND d.deptype = 'a'
+        LEFT JOIN pg_class t
+            ON  t.oid     = d.refobjid
+            AND t.relkind = 'r'
+        LEFT JOIN pg_attribute a
+            ON  a.attrelid = d.refobjid
+            AND a.attnum   = d.refobjsubid
+        WHERE s.relkind = 'S'
+          AND ns.nspname = 'public'
+        ORDER BY s.relname
     LOOP
+        IF seq_record.table_name IS NOT NULL AND seq_record.col_name IS NOT NULL THEN
+            EXECUTE format(
+                'SELECT COALESCE(MAX(%I), 0) FROM %I;',
+                seq_record.col_name, seq_record.table_name
+            ) INTO v_max_id;
+        ELSE
+            SELECT COALESCE(last_value, 0) INTO v_max_id
+            FROM pg_sequences
+            WHERE schemaname = 'public'
+              AND sequencename = seq_record.seq_name;
+        END IF;
+
+        v_candidate := v_max_id + 1;
+        v_start := v_candidate
+            + ((v_remainder - (v_candidate % v_total) + v_total) % v_total);
+
         EXECUTE format(
-            'ALTER SEQUENCE %I INCREMENT BY %s START WITH %s MINVALUE 1;',
-            seq_record.seq_name, inc_val, start_val
+            'ALTER SEQUENCE %I INCREMENT BY %s RESTART WITH %s MINVALUE 1;',
+            seq_record.seq_name, v_inc, v_start
         );
-        RAISE NOTICE 'Sharded sequence %: INCREMENT=%, START=%',
-            seq_record.seq_name, inc_val, start_val;
+
+        RAISE NOTICE 'Sharded sequence %: INCREMENT=%, RESTART=% (max_id=%, owner=%.%)',
+            seq_record.seq_name, v_inc, v_start, v_max_id,
+            COALESCE(seq_record.table_name, '?'),
+            COALESCE(seq_record.col_name, '?');
+
+        EXECUTE format('SELECT nextval(%L)', seq_record.seq_name) INTO v_next;
+        v_exp_rem := v_node_idx % v_total;
+
+        IF (v_next % v_total) != v_exp_rem THEN
+            EXECUTE format(
+                'SELECT setval(%L, %s, false)',
+                seq_record.seq_name, v_next
+            );
+            RAISE EXCEPTION
+                'Verification FAILED for %: nextval=%, expected remainder %, got %',
+                seq_record.seq_name, v_next, v_exp_rem, v_next % v_total;
+        END IF;
+
+        EXECUTE format(
+            'SELECT setval(%L, %s, false)',
+            seq_record.seq_name, v_next
+        );
+
+        RAISE NOTICE '  Verified: nextval=% → % %% % = % (ok)',
+            v_next, v_next, v_total, v_next % v_total;
     END LOOP;
 END $$;
 
--- Also shard the session ID sequence if it uses a sequence-based approach.
--- TCExam uses VARCHAR session IDs (cpsession_id) so this is informational.
--- If custom sequences were added for load-testing, they are caught above.
-
 {% else %}
 
--- single-writer mode: ensure all sequences use INCREMENT BY 1
--- (cleanup from any prior multi-writer run)
+-- single-writer mode: reset all sequences to INCREMENT BY 1
+-- On node1 (the writer), also restart from MAX(id)+1 for safety
 DO $$
 DECLARE
-    seq_record RECORD;
+    seq_record  RECORD;
+    v_max_id    BIGINT;
+    v_node_idx  INTEGER := {{ node_index }};
 BEGIN
     FOR seq_record IN
-        SELECT c.relname AS seq_name
-        FROM pg_class c
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE c.relkind = 'S'
-          AND n.nspname = 'public'
-        ORDER BY c.relname
+        SELECT
+            s.relname AS seq_name,
+            t.relname AS table_name,
+            a.attname AS col_name
+        FROM pg_class s
+        JOIN pg_namespace ns ON ns.oid = s.relnamespace
+        LEFT JOIN pg_depend d
+            ON  d.objid   = s.oid
+            AND d.classid = 'pg_class'::regclass
+            AND d.deptype = 'a'
+        LEFT JOIN pg_class t
+            ON  t.oid     = d.refobjid
+            AND t.relkind = 'r'
+        LEFT JOIN pg_attribute a
+            ON  a.attrelid = d.refobjid
+            AND a.attnum   = d.refobjsubid
+        WHERE s.relkind = 'S'
+          AND ns.nspname = 'public'
+        ORDER BY s.relname
     LOOP
-        EXECUTE format(
-            'ALTER SEQUENCE %I INCREMENT BY 1;',
-            seq_record.seq_name
-        );
+        IF v_node_idx = 1
+           AND seq_record.table_name IS NOT NULL
+           AND seq_record.col_name IS NOT NULL
+        THEN
+            EXECUTE format(
+                'SELECT COALESCE(MAX(%I), 0) FROM %I;',
+                seq_record.col_name, seq_record.table_name
+            ) INTO v_max_id;
+
+            EXECUTE format(
+                'ALTER SEQUENCE %I INCREMENT BY 1 RESTART WITH %s;',
+                seq_record.seq_name, v_max_id + 1
+            );
+            RAISE NOTICE 'Reset sequence %: INCREMENT=1, RESTART=% (max_id=%)',
+                seq_record.seq_name, v_max_id + 1, v_max_id;
+        ELSE
+            EXECUTE format(
+                'ALTER SEQUENCE %I INCREMENT BY 1;',
+                seq_record.seq_name
+            );
+        END IF;
     END LOOP;
 END $$;
 

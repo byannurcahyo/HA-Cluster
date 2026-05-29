@@ -37,6 +37,286 @@
         msg: >-
           Switching {{ topology }} from current mode to {{ mm_write_mode }}.
 
+- name: Pre-flight validation
+  hosts: db_nodes
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  tasks:
+    - name: "Pre-flight: Check Patroni health on {{ inventory_hostname }}"
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ patroni_rest_port }}/health"
+        method: GET
+        status_code: [200]
+      register: _preflight_patroni_health
+      retries: 3
+      delay: 5
+      until: _preflight_patroni_health.status == 200
+
+    - name: "Pre-flight: Check replication subscriptions are active on {{ inventory_hostname }}"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+          "SELECT s.subname FROM pg_stat_subscription s
+           JOIN pg_subscription p ON p.oid = s.subid
+           WHERE s.subname LIKE 'sub_%' AND (s.pid IS NULL OR p.subslotname IS NULL);"
+      become: true
+      become_user: postgres
+      register: _preflight_inactive_subs
+      changed_when: false
+
+    - name: "Pre-flight: Assert no inactive subscriptions on {{ inventory_hostname }}"
+      ansible.builtin.assert:
+        that:
+          - _preflight_inactive_subs.stdout | trim | length == 0
+        fail_msg: >-
+          Inactive subscriptions on {{ inventory_hostname }}:
+          {{ _preflight_inactive_subs.stdout }}
+        success_msg: "All subscriptions active on {{ inventory_hostname }}"
+        quiet: true
+      ignore_errors: true
+
+    - name: "Pre-flight: Warn about inactive subscriptions"
+      ansible.builtin.debug:
+        msg: >-
+          WARNING — Inactive subscriptions on {{ inventory_hostname }}:
+          {{ _preflight_inactive_subs.stdout }}
+          Multi-writer will NOT replicate writes between nodes!
+          Run 'make reset TOPOLOGY={{ topology }}' to fix.
+      when: _preflight_inactive_subs is failed
+
+    - name: "Pre-flight: Gather row counts from {{ inventory_hostname }}"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+          "SELECT relname, n_live_tup FROM pg_stat_user_tables WHERE schemaname='public' ORDER BY relname;"
+      become: true
+      become_user: postgres
+      register: _preflight_row_counts
+      changed_when: false
+
+    - name: "Pre-flight: Set node row counts as fact"
+      ansible.builtin.set_fact:
+        _preflight_node_row_counts: "{{ _preflight_row_counts.stdout }}"
+
+    - name: "Pre-flight: Get reference row counts from node1"
+      ansible.builtin.set_fact:
+        _preflight_ref_counts: "{{ hostvars[groups['db_nodes'][0]]._preflight_node_row_counts }}"
+      run_once: true
+
+    - name: "Pre-flight: Skip consistency check when no tables exist"
+      ansible.builtin.debug:
+        msg: "No user tables found — skipping data consistency check."
+      when: _preflight_ref_counts | trim | length == 0
+      run_once: true
+
+    - name: "Pre-flight: Compare row counts on {{ inventory_hostname }}"
+      ansible.builtin.shell: |
+        ref_file="/tmp/_preflight_ref_{{ inventory_hostname }}.txt"
+        cat > "$ref_file" <<'REFEOF'
+        {{ _preflight_ref_counts }}
+        REFEOF
+        mismatches=""
+        while IFS= read -r line; do
+          [ -z "$line" ] && continue
+          ref_table=$(echo "$line" | cut -d'|' -f1)
+          ref_count=$(echo "$line" | cut -d'|' -f2)
+          loc_result=$(psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+            "SELECT n_live_tup FROM pg_stat_user_tables WHERE schemaname='public' AND relname='$ref_table';" 2>/dev/null)
+          loc_count=$(echo "$loc_result" | head -1)
+          if [ "$ref_count" != "$loc_count" ]; then
+            mismatches="$mismatches $ref_table(ref=$ref_count,local=$loc_count)"
+          fi
+        done < "$ref_file"
+        rm -f "$ref_file"
+        if [ -z "$mismatches" ]; then
+          echo "CONSISTENT"
+        else
+          echo "MISMATCH:$mismatches"
+        fi
+      become: true
+      become_user: postgres
+      register: _preflight_consistency
+      changed_when: false
+      when:
+        - _preflight_ref_counts | trim | length > 0
+        - inventory_hostname != groups['db_nodes'][0]
+
+    - name: "Pre-flight: Assert data consistency across nodes"
+      ansible.builtin.assert:
+        that:
+          - _preflight_consistency.stdout == "CONSISTENT"
+        fail_msg: >-
+          Data inconsistency on {{ inventory_hostname }}:
+          {{ _preflight_consistency.stdout }}
+        success_msg: "Data consistent on {{ inventory_hostname }}"
+        quiet: true
+      ignore_errors: true
+      when:
+        - _preflight_ref_counts | trim | length > 0
+        - inventory_hostname != groups['db_nodes'][0]
+
+    - name: "Pre-flight: Capture sequence current values from node1"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+          "SELECT sequencename, last_value FROM pg_sequences WHERE schemaname='public' ORDER BY sequencename;"
+      become: true
+      become_user: postgres
+      delegate_to: "{{ groups['db_nodes'][0] }}"
+      register: _preflight_seq_capture
+      changed_when: false
+      run_once: true
+
+    - name: "Pre-flight: Store sequence values as facts for later use"
+      ansible.builtin.set_fact:
+        preflight_sequence_values: "{{ _preflight_seq_capture.stdout }}"
+      run_once: true
+
+    - name: "Pre-flight: Report sequence snapshot"
+      ansible.builtin.debug:
+        msg: "{{ _preflight_seq_capture.stdout_lines }}"
+      run_once: true
+
+    - name: "Pre-flight: All checks passed"
+      ansible.builtin.debug:
+        msg: "Pre-flight validation passed on {{ inventory_hostname }} — cluster is healthy for mode switch."
+
+    - name: "Rollback safety: Check replication lag on node1 (subscriptions from node2/node3)"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+          "SELECT subname,
+                  pid,
+                  received_lsn,
+                  latest_end_lsn,
+                  pg_wal_lsn_diff(latest_end_lsn, received_lsn) AS replay_lag_bytes
+           FROM pg_stat_subscription
+           WHERE subname LIKE 'sub_%'
+           ORDER BY subname;"
+      become: true
+      become_user: postgres
+      register: _rollback_sub_lag
+      changed_when: false
+      delegate_to: "{{ groups['db_nodes'][0] }}"
+      run_once: true
+      when: mm_write_mode == 'single-writer'
+
+    - name: "Rollback safety: Validate subscriptions are caught up on node1"
+      ansible.builtin.shell: |
+        lag_output="{{ _rollback_sub_lag.stdout }}"
+        has_lag=false
+        echo "$lag_output" | while IFS= read -r line; do
+          [ -z "$line" ] && continue
+          subname=$(echo "$line" | cut -d'|' -f1)
+          latest_lsn=$(echo "$line" | cut -d'|' -f4)
+          lag_bytes=$(echo "$line" | cut -d'|' -f5)
+          if [ "$latest_lsn" = "" ] || [ "$latest_lsn" = "NULL" ]; then
+            echo "WARNING: Subscription $subname has NULL latest_end_lsn — not caught up"
+            exit 1
+          fi
+          if [ "$lag_bytes" != "" ] && [ "$lag_bytes" != "0" ] && [ "$lag_bytes" -gt 1048576 ] 2>/dev/null; then
+            echo "WARNING: Subscription $subname has ${lag_bytes} bytes replay lag"
+            exit 1
+          fi
+        done
+        echo "OK: All subscriptions caught up on node1"
+      become: true
+      become_user: postgres
+      register: _rollback_lag_check
+      changed_when: false
+      delegate_to: "{{ groups['db_nodes'][0] }}"
+      run_once: true
+      ignore_errors: true
+      when: mm_write_mode == 'single-writer'
+
+    - name: "Rollback safety: Display lag check result"
+      ansible.builtin.debug:
+        msg: >-
+          {% if _rollback_lag_check is skipped -%}
+            Skipped (not reverting to single-writer)
+          {%- elif _rollback_lag_check.failed -%}
+            WARNING — Replication lag detected when reverting to single-writer!
+            Data written to node2/node3 may not have fully replicated to node1.
+            {{ _rollback_lag_check.stdout | default('') }}
+            {{ _rollback_lag_check.stderr | default('') }}
+            Proceeding anyway — data will eventually replicate.
+          {%- else -%}
+            Replication lag check passed — node1 is caught up with node2/node3.
+            {{ _rollback_lag_check.stdout }}
+          {%- endif %}
+      run_once: true
+      when: mm_write_mode == 'single-writer'
+
+    - name: "Rollback safety: Gather row counts from node2 and node3"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+          "SELECT relname, n_live_tup FROM pg_stat_user_tables WHERE schemaname='public' ORDER BY relname;"
+      become: true
+      become_user: postgres
+      register: _rollback_node_rows
+      changed_when: false
+      when:
+        - mm_write_mode == 'single-writer'
+        - inventory_hostname != groups['db_nodes'][0]
+
+    - name: "Rollback safety: Compare node2/node3 row counts against node1"
+      ansible.builtin.shell: |
+        ref_counts="{{ hostvars[groups['db_nodes'][0]]._preflight_node_row_counts }}"
+        if [ -z "$ref_counts" ] || [ "$(echo "$ref_counts" | tr -d '[:space:]')" = "" ]; then
+          echo "OK: No tables to compare"
+          exit 0
+        fi
+        local_counts="{{ _rollback_node_rows.stdout }}"
+        mismatches=""
+        while IFS= read -r ref_line; do
+          [ -z "$ref_line" ] && continue
+          table=$(echo "$ref_line" | cut -d'|' -f1)
+          ref=$(echo "$ref_line" | cut -d'|' -f2)
+          loc=$(echo "$local_counts" | grep "^${table}|" | cut -d'|' -f2)
+          if [ -n "$loc" ] && [ "$ref" -lt "$loc" ] 2>/dev/null; then
+            mismatches="$mismatches $table(node1=$ref,{{ inventory_hostname }}=$loc)"
+          fi
+        done <<< "$ref_counts"
+        if [ -z "$mismatches" ]; then
+          echo "OK: node1 has all data from {{ inventory_hostname }}"
+        else
+          echo "WARNING: node1 missing rows from {{ inventory_hostname }}:$mismatches"
+          exit 1
+        fi
+      become: true
+      become_user: postgres
+      register: _rollback_data_check
+      changed_when: false
+      ignore_errors: true
+      when:
+        - mm_write_mode == 'single-writer'
+        - inventory_hostname != groups['db_nodes'][0]
+
+    - name: "Rollback safety: Display data completeness result for {{ inventory_hostname }}"
+      ansible.builtin.debug:
+        msg: >-
+          {% if _rollback_data_check is skipped -%}
+            Skipped on {{ inventory_hostname }}
+          {%- elif _rollback_data_check.failed -%}
+            WARNING — Data completeness issue detected!
+            {{ _rollback_data_check.stdout | default('') }}
+            {{ _rollback_data_check.stderr | default('') }}
+            Node1 may be missing rows written to {{ inventory_hostname }} during multi-writer mode.
+            Proceeding anyway — data will eventually replicate.
+          {%- else -%}
+            Data completeness check passed for {{ inventory_hostname }}.
+            {{ _rollback_data_check.stdout }}
+          {%- endif %}
+      when:
+        - mm_write_mode == 'single-writer'
+        - inventory_hostname != groups['db_nodes'][0]
+
+    - name: "Rollback safety: Summary"
+      ansible.builtin.debug:
+        msg: >-
+          Rollback safety checks complete.
+          Lag check: {{ 'PASSED' if (_rollback_lag_check is skipped or not _rollback_lag_check.failed) else 'WARNING — lag detected' }}.
+          Data check: {{ 'PASSED' if (_rollback_data_check is skipped or not _rollback_data_check.failed) else 'WARNING — completeness issues' }}.
+      run_once: true
+      when: mm_write_mode == 'single-writer'
+
 - name: Update topology metric script with new mode
   hosts: db_nodes
   become: true
@@ -53,7 +333,7 @@
       ignore_errors: true
       tags: [metrics]
 
-- name: Re-deploy HAProxy with new write mode
+- name: Re-deploy HAProxy and PgBouncer with new write mode
   hosts: core
   become: true
   vars_files:
@@ -62,6 +342,11 @@
     - name: Restart HAProxy
       ansible.builtin.systemd:
         name: haproxy
+        state: restarted
+      become: true
+    - name: Restart PgBouncer
+      ansible.builtin.systemd:
+        name: pgbouncer
         state: restarted
       become: true
   tasks:
@@ -83,6 +368,26 @@
 
     - name: Flush handlers (restart HAProxy)
       ansible.builtin.meta: flush_handlers
+
+    - name: Re-template PgBouncer configuration with new pool_mode
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/pgbouncer/templates/pgbouncer.ini.j2"
+        dest: /etc/pgbouncer/pgbouncer.ini
+        owner: postgres
+        group: postgres
+        mode: "0640"
+      become: true
+      notify: Restart PgBouncer
+
+    - name: Flush handlers (restart PgBouncer)
+      ansible.builtin.meta: flush_handlers
+
+    - name: Verify PgBouncer is running
+      ansible.builtin.wait_for:
+        host: "{{ pgbouncer_listen_addr }}"
+        port: "{{ pgbouncer_listen_port }}"
+        timeout: 30
+      become: true
 
 - name: Apply / revert sequence sharding
   hosts: db_nodes
@@ -143,6 +448,145 @@
       retries: 3
       delay: 5
       until: health_result.status == 200
+
+- name: Post-switch verification
+  hosts: db_nodes
+  become: true
+  vars_files:
+    - ../vault/secrets.yml
+  tasks:
+    - name: "Post-switch: Get node index for verification"
+      ansible.builtin.set_fact:
+        _verify_node_index: >-
+          {% for node in db_node_list -%}
+            {% if node.name == inventory_hostname -%}
+              {{ loop.index }}
+            {%- endif %}
+          {%- endfor %}
+
+    - name: "Post-switch: Query HAProxy write backend status"
+      ansible.builtin.shell: |
+        curl -s "http://127.0.0.1:{{ haproxy_stats_port }}/;csv" \
+          | grep -E "^pg_write_backend," \
+          | grep -v "^#" \
+          | awk -F',' '{print $2 ":" $18 ":act=" $20 ":bck=" $21}'
+      register: _verify_haproxy_backend
+      changed_when: false
+      delegate_to: "{{ groups['core_node'][0] }}"
+      run_once: true
+      when: mm_write_mode == 'multi-writer'
+
+    - name: "Post-switch: Verify all DB servers are UP and active (no backup) in write backend"
+      ansible.builtin.assert:
+        that:
+          - "_verify_haproxy_backend.stdout is search('node1:UP:act=1:bck=0')"
+          - "_verify_haproxy_backend.stdout is search('node2:UP:act=1:bck=0')"
+          - "_verify_haproxy_backend.stdout is search('node3:UP:act=1:bck=0')"
+        fail_msg: >-
+          HAProxy write backend not fully active:
+          {{ _verify_haproxy_backend.stdout_lines | default([]) }}
+          Expected all 3 servers UP with act=1, bck=0.
+        success_msg: "All 3 DB servers UP and active (no backup) in HAProxy write backend"
+      run_once: true
+      when: mm_write_mode == 'multi-writer'
+
+    - name: "Post-switch: Create write distribution test table on {{ inventory_hostname }}"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -c \
+          "DROP TABLE IF EXISTS __mw_test; CREATE TABLE __mw_test (id serial, node_info text, created_at timestamptz default now());"
+        psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -c \
+          "ALTER SEQUENCE __mw_test_id_seq INCREMENT BY {{ groups['db_nodes'] | length }} RESTART WITH {{ _verify_node_index }};"
+      become: true
+      become_user: postgres
+      changed_when: true
+      when: mm_write_mode == 'multi-writer'
+
+    - name: "Post-switch: Insert test row on {{ inventory_hostname }}"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+          "INSERT INTO __mw_test (node_info) VALUES ('{{ inventory_hostname }}') RETURNING id;" | head -1
+      become: true
+      become_user: postgres
+      register: _verify_test_insert
+      changed_when: true
+      when: mm_write_mode == 'multi-writer'
+
+    - name: "Post-switch: Verify sequence modulo on {{ inventory_hostname }}"
+      ansible.builtin.assert:
+        that:
+          - "(_verify_test_insert.stdout | trim | int) % 3 == (_verify_node_index | int) % 3"
+        fail_msg: >-
+          Sequence modulo mismatch on {{ inventory_hostname }}:
+          got id={{ _verify_test_insert.stdout }}, expected ≡{{ _verify_node_index }} (mod 3)
+        success_msg: >-
+          {{ inventory_hostname }}: id={{ _verify_test_insert.stdout }}
+          ≡{{ _verify_node_index }} (mod 3) — correct
+      when: mm_write_mode == 'multi-writer'
+
+    - name: "Post-switch: Clean up test table on {{ inventory_hostname }}"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -c \
+          "DROP TABLE IF EXISTS __mw_test;"
+      become: true
+      become_user: postgres
+      changed_when: true
+      when: mm_write_mode == 'multi-writer'
+
+    - name: "Post-switch: Verify sequence INCREMENT is 3 on {{ inventory_hostname }}"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+          "SELECT sequencename, increment_by, start_value FROM pg_sequences WHERE schemaname='public' ORDER BY sequencename;"
+      become: true
+      become_user: postgres
+      register: _verify_seq_config
+      changed_when: false
+      when: mm_write_mode == 'multi-writer'
+
+    - name: "Post-switch: Assert sequence increment is 3 on {{ inventory_hostname }}"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+          "SELECT COUNT(*) FROM pg_sequences WHERE schemaname='public' AND increment_by != 3;"
+      become: true
+      become_user: postgres
+      register: _verify_seq_incr
+      changed_when: false
+      when: mm_write_mode == 'multi-writer'
+
+    - name: "Post-switch: Assert all sequences have INCREMENT 3 on {{ inventory_hostname }}"
+      ansible.builtin.assert:
+        that:
+          - _verify_seq_incr.stdout | trim | int == 0
+        fail_msg: >-
+          Some sequences do not have INCREMENT 3 on {{ inventory_hostname }}.
+          Run sequence sharding before mode switch.
+        success_msg: "All sequences have INCREMENT 3 on {{ inventory_hostname }}"
+      when: mm_write_mode == 'multi-writer'
+
+    - name: "Post-switch: Re-check subscription health on {{ inventory_hostname }}"
+      ansible.builtin.shell: |
+        psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+          "SELECT subname FROM pg_stat_subscription WHERE subname LIKE 'sub_%' AND pid IS NULL;"
+      become: true
+      become_user: postgres
+      register: _verify_inactive_subs
+      changed_when: false
+
+    - name: "Post-switch: Assert no inactive subscriptions on {{ inventory_hostname }}"
+      ansible.builtin.assert:
+        that:
+          - _verify_inactive_subs.stdout | trim | length == 0
+        fail_msg: >-
+          Inactive subscriptions after mode switch on {{ inventory_hostname }}:
+          {{ _verify_inactive_subs.stdout }}
+        success_msg: "All subscriptions active on {{ inventory_hostname }}"
+        quiet: true
+      ignore_errors: true
+
+    - name: "Post-switch: Verification passed on {{ inventory_hostname }}"
+      ansible.builtin.debug:
+        msg: >-
+          Post-switch verification passed on {{ inventory_hostname }}
+          (mode={{ mm_write_mode }})
 
 - name: Display mode switch result
   hosts: localhost

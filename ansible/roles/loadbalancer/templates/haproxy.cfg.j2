@@ -41,6 +41,9 @@ frontend pg_read_frontend
 backend pg_write_backend
 {% set mm_writer = mm_primary_writer_node if (mm_primary_writer_node is defined and mm_primary_writer_node in groups['db_nodes']) else groups['db_nodes'][0] %}
     option httpchk
+{% if topology in ['mm-ring', 'mm-triangle'] and mm_write_mode == 'multi-writer' %}
+    balance roundrobin
+{% endif %}
 {% if topology in ['ms-ring', 'ms-triangle'] %}
     http-check send meth GET uri /primary
 {% else %}
