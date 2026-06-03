@@ -2,7 +2,7 @@
 """TCExam Faker Seeder — Main Entry Point.
 
 Generates reproducible test data for a TCExam PostgreSQL database:
-  - 1005 users (1000 students + 5 admins)
+  - 2005 users (2000 students + 5 admins)
   - 5 modules, 20 subjects
   - 500 MCQ questions with 2000 answers
   - 10 test definitions with question links and group access

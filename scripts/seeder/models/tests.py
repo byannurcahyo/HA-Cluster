@@ -32,7 +32,7 @@ def generate_tests(num_tests: int = 10) -> list[dict[str, Any]]:
                 "test_description": fake.paragraph(nb_sentences=2),
                 "test_begin_time": now.strftime("%Y-%m-%d %H:%M:%S"),
                 "test_end_time": end.strftime("%Y-%m-%d %H:%M:%S"),
-                "test_duration_time": 3600,
+                "test_duration_time": 50,
                 "test_ip_range": "*.*.*.*",
                 "test_results_to_users": True,
                 "test_report_to_users": True,
@@ -51,9 +51,9 @@ def generate_tests(num_tests: int = 10) -> list[dict[str, Any]]:
                 "test_menu_enabled": True,
                 "test_noanswer_enabled": True,
                 "test_mcma_radio": False,
-                "test_repeatable": 0,
+                "test_repeatable": 1,
                 "test_mcma_partial_score": True,
-                "test_logout_on_timeout": False,
+                "test_logout_on_timeout": True,
             }
         )
 

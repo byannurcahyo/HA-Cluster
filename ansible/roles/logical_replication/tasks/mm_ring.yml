@@ -1,13 +1,11 @@
 ---
 # logical_replication/tasks/mm_ring.yml
 #
-# Configures full-mesh bidirectional logical replication for true multi-writer.
-# Every node subscribes from every other node = 6 subscriptions total.
-# This ensures all writes converge to all nodes regardless of origin.
-#
-# Previously this was a one-way ring (node1→node2→node3→node1) which with
-# origin='none' prevented multi-hop propagation, causing data divergence
-# under failover. Full-mesh guarantees convergence.
+# Configures one-directional ring logical replication for multi-writer.
+# Each node subscribes only from its predecessor in the ring:
+#   node1 → node2 → node3 → node1
+# 3 subscriptions total. With origin='none', writes propagate around
+# the ring via multi-hop (each node re-publishes what it receives).
 
 # ---------------------------------------------------------------------------
 # 1. Wait for all nodes to be running as primary
@@ -75,36 +73,17 @@
   tags: [logical, mm-ring]
 
 # ---------------------------------------------------------------------------
-# 3. Create full-mesh subscriptions (6 total for 3 nodes)
-#    Each node subscribes from the other 2 nodes.
-#    origin='none' prevents infinite loops while full-mesh ensures convergence.
+# 3. Create ring subscriptions (3 total for 3 nodes)
+#    node1→node2: node2 subscribes to node1
+#    node2→node3: node3 subscribes to node2
+#    node3→node1: node1 subscribes to node3
 # ---------------------------------------------------------------------------
-- name: "mm-ring: Define all subscription pairs (full-mesh)"
+- name: "mm-ring: Define ring subscription pairs (one-directional ring)"
   ansible.builtin.set_fact:
     ring_subscriptions:
-      - subscriber: "{{ groups['db_nodes'][0] }}"
-        publisher: "{{ groups['db_nodes'][1] }}"
-        sub_name: "sub_{{ groups['db_nodes'][0] }}_from_{{ groups['db_nodes'][1] }}"
-        pub_name: "pub_{{ groups['db_nodes'][1] }}"
-        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][1]] }}"
-      - subscriber: "{{ groups['db_nodes'][0] }}"
-        publisher: "{{ groups['db_nodes'][2] }}"
-        sub_name: "sub_{{ groups['db_nodes'][0] }}_from_{{ groups['db_nodes'][2] }}"
-        pub_name: "pub_{{ groups['db_nodes'][2] }}"
-        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][2]] }}"
       - subscriber: "{{ groups['db_nodes'][1] }}"
         publisher: "{{ groups['db_nodes'][0] }}"
         sub_name: "sub_{{ groups['db_nodes'][1] }}_from_{{ groups['db_nodes'][0] }}"
-        pub_name: "pub_{{ groups['db_nodes'][0] }}"
-        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][0]] }}"
-      - subscriber: "{{ groups['db_nodes'][1] }}"
-        publisher: "{{ groups['db_nodes'][2] }}"
-        sub_name: "sub_{{ groups['db_nodes'][1] }}_from_{{ groups['db_nodes'][2] }}"
-        pub_name: "pub_{{ groups['db_nodes'][2] }}"
-        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][2]] }}"
-      - subscriber: "{{ groups['db_nodes'][2] }}"
-        publisher: "{{ groups['db_nodes'][0] }}"
-        sub_name: "sub_{{ groups['db_nodes'][2] }}_from_{{ groups['db_nodes'][0] }}"
         pub_name: "pub_{{ groups['db_nodes'][0] }}"
         publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][0]] }}"
       - subscriber: "{{ groups['db_nodes'][2] }}"
@@ -112,6 +91,11 @@
         sub_name: "sub_{{ groups['db_nodes'][2] }}_from_{{ groups['db_nodes'][1] }}"
         pub_name: "pub_{{ groups['db_nodes'][1] }}"
         publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][1]] }}"
+      - subscriber: "{{ groups['db_nodes'][0] }}"
+        publisher: "{{ groups['db_nodes'][2] }}"
+        sub_name: "sub_{{ groups['db_nodes'][0] }}_from_{{ groups['db_nodes'][2] }}"
+        pub_name: "pub_{{ groups['db_nodes'][2] }}"
+        publisher_fqdn: "{{ node_fqdns[groups['db_nodes'][2]] }}"
   run_once: true
   tags: [logical, mm-ring]
 
@@ -127,8 +111,8 @@
     sub_name: "{{ item.sub_name }}"
     pub_name: "{{ item.pub_name }}"
     publisher_fqdn: "{{ item.publisher_fqdn }}"
-    copy_data: "{{ false if mm_write_mode == 'multi-writer' else logical_replication_copy_data }}"
-    origin: "{{ logical_replication_origin }}"
+    copy_data: "{{ logical_replication_copy_data }}"
+    origin: "{{ 'any' if (mm_write_mode | default('single-writer') == 'multi-writer') else logical_replication_origin }}"
   delegate_to: "{{ item.subscriber }}"
   loop: "{{ ring_subscriptions }}"
   loop_control:
@@ -150,6 +134,21 @@
   run_once: true
   tags: [logical, mm-ring]
 
+- name: "mm-ring: Refresh publication on all subscriptions (required when copy_data=false)"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -c "ALTER SUBSCRIPTION {{ item.sub_name }} REFRESH PUBLICATION;"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item.subscriber }}"
+  register: refresh_result
+  changed_when: "'ALTER SUBSCRIPTION' in refresh_result.stdout"
+  loop: "{{ ring_subscriptions }}"
+  loop_control:
+    label: "{{ item.sub_name }}"
+  run_once: true
+  when: mm_write_mode | default('single-writer') == 'multi-writer'
+  tags: [logical, mm-ring]
+
 - name: "mm-ring: Clean up subscription SQL files"
   ansible.builtin.file:
     path: "/tmp/create_subscription_{{ item.sub_name }}.sql"
@@ -163,7 +162,7 @@
   tags: [logical, mm-ring]
 
 # ---------------------------------------------------------------------------
-# 4. Verify all 6 subscriptions are active
+# 4. Verify all 3 subscriptions are active
 # ---------------------------------------------------------------------------
 - name: "mm-ring: Wait for subscriptions to appear in pg_stat_subscription"
   ansible.builtin.shell: |
@@ -174,7 +173,7 @@
   delegate_to: "{{ item }}"
   register: sub_wait
   changed_when: false
-  until: sub_wait.stdout | default('0') | trim | int >= 2
+  until: sub_wait.stdout | default('0') | trim | int >= 1
   retries: 30
   delay: 2
   loop: "{{ groups['db_nodes'] }}"
@@ -209,12 +208,12 @@
   run_once: true
   tags: [logical, mm-ring, verify]
 
-- name: "mm-ring: Assert all 6 subscriptions exist"
+- name: "mm-ring: Assert all 3 subscriptions exist"
   ansible.builtin.assert:
     that:
-      - total_subscriptions | int == 6
-    fail_msg: "Expected 6 active subscriptions in mm-ring full-mesh, found {{ total_subscriptions }}"
-    success_msg: "All 6 bidirectional subscriptions are active in mm-ring"
+      - total_subscriptions | int == 3
+    fail_msg: "Expected 3 active subscriptions in mm-ring topology, found {{ total_subscriptions }}"
+    success_msg: "All 3 ring subscriptions are active in mm-ring"
   run_once: true
   tags: [logical, mm-ring, verify]
 
@@ -357,7 +356,7 @@
 - name: "mm-ring: Wait for replication to catch up after subscription creation"
   ansible.builtin.pause:
     seconds: 20
-    prompt: "Waiting 20s for logical replication (6 channels) to propagate..."
+    prompt: "Waiting 20s for logical replication (3 ring channels) to propagate..."
   run_once: true
   tags: [logical, mm-ring, verify]
 

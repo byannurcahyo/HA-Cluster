@@ -65,7 +65,7 @@ if [[ ! -f "scenarios/${SCENARIO}.js" ]]; then
 fi
 
 if [[ -z "$INJECT_AT" ]] && [[ "$SCENARIO" == "failover" ]]; then
-    INJECT_AT=20
+    INJECT_AT=25
 elif [[ -z "$INJECT_AT" ]] && [[ "$SCENARIO" == "failover-smoke" ]]; then
     INJECT_AT=4
 fi
@@ -105,23 +105,22 @@ fi
 
 if [[ "$SCENARIO" == "baseline" ]]; then
     RAMP_UP=$(python3 -c "import math; print(min(10, max(2, math.ceil(${VUS} / 100))))" 2>/dev/null || echo 10)
-    SUSTAINED=$(( 50 - RAMP_UP - 5 ))
-    echo " Duration : ${RAMP_UP}m ramp-up + ${SUSTAINED}m sustained + 5m ramp-down = 50m total"
+    SUSTAINED=$(( 60 - RAMP_UP - 5 ))
+    echo " Duration : ${RAMP_UP}m ramp-up + ${SUSTAINED}m sustained + 5m ramp-down = 60m total"
+    echo " Exam     : 50 min duration, users start any time within the window"
 elif [[ "$SCENARIO" == "failover" ]]; then
     RAMP_UP=$(python3 -c "import math; print(min(10, max(3, math.ceil(${VUS} / 200))))" 2>/dev/null || echo 5)
-    SUSTAINED=$(( 45 - RAMP_UP - 5 ))
-    echo " Duration : ${RAMP_UP}m ramp-up + ${SUSTAINED}m sustained + 5m ramp-down = 45m total"
+    SUSTAINED=$(( 60 - RAMP_UP - 5 ))
+    echo " Duration : ${RAMP_UP}m ramp-up + ${SUSTAINED}m sustained + 5m ramp-down = 60m total"
     echo " Failure  : Auto-inject at t=${INJECT_AT}m (auto-detect primary)"
+    echo " Exam     : 50 min duration, users terminated if exceeding limit"
 elif [[ "$SCENARIO" == "failover-smoke" ]]; then
     echo " Duration : 30s ramp-up + 9m sustained + 30s ramp-down = ~10m total"
     echo " Failure  : Auto-inject at t=${INJECT_AT}m (auto-detect primary)"
 elif [[ "$SCENARIO" == "stress" ]]; then
-    echo " Duration : 4x(5m ramp + 10m plateau) + 5m ramp-down = 65m total"
-    echo " VU Peaks : 500 → 1000 → 1500 → 2000"
-    echo " Workload : 60% read-heavy / 40% write-heavy"
-    if [[ "$TOPOLOGY" == mm-* ]]; then
-        echo " Mode     : multi-writer (all DB nodes accept writes)"
-    fi
+    echo " Duration : 12 stages x 5m = 60m total"
+    echo " VU Peaks : 500 -> 1000 -> 1500 -> 2000 -> 2500"
+    echo " Exam     : 50 min duration"
 fi
 
 echo " Output   : $OUTPUT_FILE"
@@ -224,7 +223,7 @@ elif [[ "$SCENARIO" == "failover" ]]; then
     echo "{"
     echo "  \"failover\": {"
     echo "    \"vus\": ${VUS},"
-    echo "    \"duration_total_min\": 45,"
+    echo "    \"duration_total_min\": 60,"
     echo "    \"rto_note\": \"RTO is measured by auto_inject.sh via Patroni /primary polling. See {topology}_failover.log.\""
     echo "  }"
     echo "}"
@@ -234,11 +233,9 @@ elif [[ "$SCENARIO" == "stress" ]]; then
     echo ""
     echo "{"
     echo "  \"stress\": {"
-    echo "    \"vus_peak\": 2000,"
-    echo "    \"vu_stages\": [500, 1000, 1500, 2000],"
-    echo "    \"duration_total_min\": 65,"
-    echo "    \"workload\": \"60% read-heavy / 40% write-heavy\","
-    echo "    \"abort_on_fail\": \"p95>5000ms or error>5% for 30s\","
+    echo "    \"vus_peak\": 2500,"
+    echo "    \"vu_stages\": [500, 1000, 1500, 2000, 2500],"
+    echo "    \"duration_total_min\": 60,"
     if [[ "$TOPOLOGY" == mm-* ]]; then
         echo "    \"mm_mode\": \"multi-writer\","
         echo "    \"mm_thresholds\": \"p95<2000ms, error<10%, success>90%\","

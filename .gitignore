@@ -38,6 +38,7 @@ Thumbs.db
 # Environment
 .env
 .env.local
+.claude
 
 ansible.backup
 docs/results/failover/*.log

@@ -402,7 +402,7 @@
     CREATE SUBSCRIPTION sub_{{ item }}_from_{{ groups['db_nodes'][0] }}
       CONNECTION 'host={{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} port={{ postgresql_port }} dbname={{ tcexam_db_name }} user={{ postgresql_superuser }} password={{ postgresql_superuser_password }}'
       PUBLICATION pub_{{ groups['db_nodes'][0] }}
-      WITH (origin = none, copy_data = true);
+      WITH (origin = {{ 'any' if (mm_write_mode | default('single-writer') == 'multi-writer') else 'none' }}, copy_data = true);
     EOSQL
   loop: "{{ groups['db_nodes'][1:] }}"
   loop_control:

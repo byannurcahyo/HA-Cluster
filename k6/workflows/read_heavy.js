@@ -18,21 +18,6 @@ function randomThinkTime() {
     return Math.random() * (MAX_THINK_TIME - MIN_THINK_TIME) + MIN_THINK_TIME;
 }
 
-/**
- * Read-heavy workflow: realistic sequential exam simulation.
- *
- * Each VU simulates a student taking a full exam:
- *   1. Login as deterministic student (one account per VU)
- *   2. List available exams
- *   3. Start an exam session (with retry for replication lag)
- *   4. Answer ALL questions sequentially:
- *      - Parse answer options from current question page
- *      - Select a random answer
- *      - Submit answer → advances to next question
- *      - sleep(random 15s-75s) realistic think time
- *      - Auto-detect exam end (no more testlogid in response)
- *   5. End exam (terminate session)
- */
 export function readHeavyWorkflow() {
     let sessionActive = false;
 
@@ -51,7 +36,6 @@ export function readHeavyWorkflow() {
     sessionActive = true;
     activeSessions.add(1);
 
-    // Record user-to-node affinity for observability
     userOwnerNode.add(user.ownerNode);
 
     sleep(Math.random() * 2 + 1);
@@ -81,22 +65,33 @@ export function readHeavyWorkflow() {
     }
     sleep(Math.random() + 0.5);
 
-    let testLogId = startResult.testLogId;
-    let answerIds = startResult.answerIds || [];
-    let nextQuestionId = startResult.nextQuestionId || '0';
-    let questionCount = 0;
+    let state = {
+        testLogId: startResult.testLogId,
+        answerIds: startResult.answerIds || [],
+        nextQuestionId: startResult.nextQuestionId || '0',
+        prevQuestionId: startResult.prevQuestionId || '0',
+        testuserId: startResult.testuserId,
+        examtime: startResult.examtime,
+        displayTime: startResult.displayTime,
+        reactionTime: startResult.reactionTime,
+    };
     let consecutiveErrors = 0;
 
-    while (testLogId) {
-        questionCount++;
-
-        if (answerIds && answerIds.length > 0) {
-            const result = submitAnswer(testId, testLogId, answerIds, nextQuestionId);
+    while (state.testLogId) {
+        if (state.answerIds && state.answerIds.length > 0) {
+            const result = submitAnswer(testId, state);
 
             if (result.response.status === 200 && result.testLogId) {
-                testLogId = result.testLogId;
-                answerIds = result.answerIds || [];
-                nextQuestionId = result.nextQuestionId || '0';
+                state = {
+                    testLogId: result.testLogId,
+                    answerIds: result.answerIds || [],
+                    nextQuestionId: result.nextQuestionId || '0',
+                    prevQuestionId: result.prevQuestionId || state.prevQuestionId,
+                    testuserId: result.testuserId || state.testuserId,
+                    examtime: result.examtime || state.examtime,
+                    displayTime: result.displayTime || state.displayTime,
+                    reactionTime: result.reactionTime || state.reactionTime,
+                };
                 consecutiveErrors = 0;
             } else {
                 consecutiveErrors++;
@@ -105,7 +100,7 @@ export function readHeavyWorkflow() {
                 }
             }
         } else {
-            testLogId = null;
+            state.testLogId = null;
             break;
         }
 
@@ -113,7 +108,7 @@ export function readHeavyWorkflow() {
     }
 
     if (sessionActive) {
-        endExam(testId, testLogId);
+        endExam(testId, state);
         activeSessions.add(-1);
     }
 

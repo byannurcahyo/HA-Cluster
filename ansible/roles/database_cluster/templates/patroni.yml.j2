@@ -28,6 +28,14 @@ bootstrap:
     loop_wait: 10
     retry_timeout: 10
     maximum_lag_on_failover: 1048576
+{% if topology in ['ms-ring', 'ms-triangle'] %}
+    synchronous_mode: true
+    synchronous_mode_strict: false
+    synchronous_node_count: 1
+    maximum_lag_on_syncnode: 10485760
+{% endif %}
+    failsafe_mode: true
+    primary_start_timeout: 120
     postgresql:
       use_pg_rewind: true
       use_slots: true
@@ -39,7 +47,7 @@ bootstrap:
         max_wal_senders: 10
         max_replication_slots: 10
         wal_keep_size: "512MB"
-        max_worker_processes: 10
+        max_worker_processes: {{ postgresql_max_worker_processes }}
         max_logical_replication_workers: {% if topology in ['mm-ring', 'mm-triangle'] %}10{% else %}4{% endif %}
 
         max_sync_workers_per_subscription: 4
@@ -51,11 +59,32 @@ bootstrap:
         wal_sender_timeout: "10s"
         wal_receiver_timeout: "10s"
 
-        shared_buffers: "512MB"
-        work_mem: "16MB"
-        effective_cache_size: "3GB"
+        shared_buffers: "{{ postgresql_shared_buffers }}"
+        work_mem: "{{ postgresql_work_mem }}"
+        effective_cache_size: "{{ postgresql_effective_cache_size }}"
         random_page_cost: 1.1
         effective_io_concurrency: 200
+        checkpoint_completion_target: 0.9
+        max_parallel_workers_per_gather: 1
+        max_parallel_workers: 2
+        jit: "off"
+        wal_compression: "{{ postgresql_wal_compression }}"
+        wal_buffers: "{{ postgresql_wal_buffers }}"
+        maintenance_work_mem: "{{ postgresql_maintenance_work_mem }}"
+        autovacuum_work_mem: "{{ postgresql_autovacuum_work_mem }}"
+        max_wal_size: "{{ postgresql_max_wal_size }}"
+        min_wal_size: "{{ postgresql_min_wal_size }}"
+        checkpoint_timeout: "{{ postgresql_checkpoint_timeout }}"
+        hot_standby_feedback: "{{ postgresql_hot_standby_feedback }}"
+        max_parallel_maintenance_workers: "{{ postgresql_max_parallel_maintenance_workers }}"
+        synchronous_commit: {% if topology in ['mm-ring', 'mm-triangle'] %}"off"{% else %}"on"{% endif %}
+
+        log_min_duration_statement: 1000
+        log_checkpoints: "on"
+        log_lock_waits: "on"
+{% if topology in ['mm-ring', 'mm-triangle'] %}
+        log_conflict_stats: "on"
+{% endif %}
 
   initdb:
     - encoding: UTF8
@@ -92,6 +121,10 @@ postgresql:
     rewind:
       username: {{ patroni_rewind_user }}
       password: "{{ patroni_rewind_password }}"
+  pg_hba:
+{% for rule in patroni_pg_hba %}
+    - {{ rule }}
+{% endfor %}
   parameters:
     unix_socket_directories: '/var/run/postgresql'
     huge_pages: try
@@ -100,8 +133,10 @@ postgresql:
 tags:
 {% if topology == 'ms-ring' and inventory_hostname == 'node3' %}
   replicatefrom: node2
+  nosync: true
+{% else %}
+  nosync: false
 {% endif %}
   clonefrom: true
   noloadbalance: false
-  nosync: false
   nofailover: false

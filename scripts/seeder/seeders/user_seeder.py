@@ -19,7 +19,7 @@ class UserSeeder(BaseSeeder):
         self.truncate("tce_users")
 
         users: list[dict[str, Any]] = generate_users(
-            num_students=1000,
+            num_students=2200,
             num_admins=5,
         )
 
@@ -47,7 +47,7 @@ class UserSeeder(BaseSeeder):
         ]
 
         self.execute_batch(query, data)
-        print(f"  [+] Inserted {len(data)} users ({5} admins, {1000} students)")
+        print(f"  [+] Inserted {len(data)} users ({5} admins, {2200} students)")
 
         # Create default user group (group_id=1) if it doesn't exist
         print("  [*] Creating default user group...")

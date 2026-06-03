@@ -108,22 +108,25 @@ class TestSeeder(BaseSeeder):
         self.conn.commit()
         print(f"  [+] Inserted {len(test_ids)} tests")
 
-        # --- Subject sets per test ---
+        # --- Subject sets per test (one per difficulty level) ---
+        # TCExam filters by exact difficulty — there is no "all" wildcard.
+        # Create 3 rows per test: difficulty 2, 3, 4 (~13 questions each ≈ 40 total).
         subset_ids: list[int] = []
         for test_id in test_ids:
-            self.cursor.execute(
-                """
-                INSERT INTO tce_test_subject_set (
-                    tsubset_test_id, tsubset_type, tsubset_difficulty,
-                    tsubset_quantity, tsubset_answers
-                ) VALUES (%s, %s, %s, %s, %s)
-                RETURNING tsubset_id
-                """,
-                (test_id, 1, 3, 30, 4),  # 30 soal per ujian dari pool 100+ (4 subjects × 25)
-            )
-            row = self.cursor.fetchone()
-            if row:
-                subset_ids.append(row[0])
+            for difficulty in (2, 3, 4):
+                self.cursor.execute(
+                    """
+                    INSERT INTO tce_test_subject_set (
+                        tsubset_test_id, tsubset_type, tsubset_difficulty,
+                        tsubset_quantity, tsubset_answers
+                    ) VALUES (%s, %s, %s, %s, %s)
+                    RETURNING tsubset_id
+                    """,
+                    (test_id, 1, difficulty, 14, 4),
+                )
+                row = self.cursor.fetchone()
+                if row:
+                    subset_ids.append(row[0])
         self.conn.commit()
         print(f"  [+] Created {len(subset_ids)} subject sets")
 
@@ -131,7 +134,7 @@ class TestSeeder(BaseSeeder):
         links: list[dict[str, Any]] = generate_test_subjects(
             subset_ids=subset_ids,
             subject_ids=subject_ids,
-            subjects_per_test=4,
+            subjects_per_test=3,
         )
         link_query: str = """
             INSERT INTO tce_test_subjects (

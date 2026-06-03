@@ -39,6 +39,42 @@
     state: started
     enabled: true
 
+- name: Disable Redis RDB persistence for load testing
+  ansible.builtin.lineinfile:
+    path: /etc/redis/redis.conf
+    regexp: '^save '
+    state: absent
+  notify: Restart redis
+  when: tcexam_security_mode == 'none'
+  tags: [config]
+
+- name: Set Redis save to empty (disable persistence)
+  ansible.builtin.lineinfile:
+    path: /etc/redis/redis.conf
+    line: 'save ""'
+    state: present
+  notify: Restart redis
+  when: tcexam_security_mode == 'none'
+  tags: [config]
+
+- name: Set Redis maxmemory-policy to allkeys-lru
+  ansible.builtin.lineinfile:
+    path: /etc/redis/redis.conf
+    regexp: '^#? maxmemory-policy'
+    line: 'maxmemory-policy allkeys-lru'
+    state: present
+  notify: Restart redis
+  tags: [config]
+
+- name: Set Redis maxmemory to 512MB
+  ansible.builtin.lineinfile:
+    path: /etc/redis/redis.conf
+    regexp: '^#? maxmemory '
+    line: 'maxmemory 512mb'
+    state: present
+  notify: Restart redis
+  tags: [config]
+
 # ── Install Nginx + PHP-FPM ───────────────────────────────────────
 
 - name: Install Nginx
@@ -466,6 +502,101 @@
   register: rw_restore_result
   changed_when: "'restored' in rw_restore_result.stdout"
 
+# ── PgBouncer compatibility: INSERT ... RETURNING ─────────────────
+# TCExam's F_db_insert_id() uses CURRVAL() on PostgreSQL sequences.
+# With PgBouncer in transaction pool mode, the INSERT and subsequent
+# CURRVAL() may run on different server connections, causing
+# "currval is not yet defined in this session" errors.
+# Fix: Patch F_createTest and F_newTestLog to use INSERT ... RETURNING
+# which returns the ID in the same query, eliminating the race condition.
+
+- name: Copy INSERT RETURNING patch script to target
+  ansible.builtin.copy:
+    dest: /tmp/patch_insert_returning.py
+    mode: "0755"
+    content: |
+      #!/usr/bin/env python3
+      import sys
+
+      path = '/var/www/tcexam/shared/code/tce_functions_test.php'
+      with open(path, 'r') as f:
+          lines = f.readlines()
+
+      MARKER = 'RETURNING testuser_id'
+
+      if MARKER in ''.join(lines):
+          print('already patched')
+          sys.exit(0)
+
+      patched = 0
+
+      # Patch 1: F_newTestLog - INSERT INTO K_TABLE_TESTS_LOGS
+      for i in range(len(lines)):
+          line = lines[i].rstrip()
+          if i >= 950 and i <= 960 and line.endswith(")';") and i > 0 and '$num_answers' in lines[i-1]:
+              lines[i] = line.replace(")';", ") RETURNING testlog_id';") + '\n'
+              patched += 1
+              break
+
+      for i in range(len(lines)):
+          line = lines[i].rstrip()
+          if i >= 953 and i <= 960 and 'if (! $rl = F_db_query($sqll, $db))' in line:
+              lines[i] = "    if ($rl = F_db_query($sqll, $db)) {\n"
+              lines[i+1] = "        $log_row = pg_fetch_row($rl);\n"
+              lines[i+2] = "        return (int)$log_row[0];\n"
+              lines[i+3] = "    } else {\n"
+              lines[i+4] = "        F_display_db_error(false);\n"
+              lines[i+5] = "        return false;\n"
+              lines[i+6] = "    }\n"
+              lines[i+7] = "}\n"
+              for k in range(i+8, min(i+15, len(lines))):
+                  s = lines[k].strip()
+                  if s.startswith('// get inserted') or ('F_db_insert_id' in s and 'testlog' in s):
+                      lines[k] = ''
+                  elif s == '}':
+                      lines[k] = ''
+              patched += 1
+              break
+
+      # Patch 2: F_createTest - INSERT INTO K_TABLE_TEST_USER
+      for i in range(len(lines)):
+          line = lines[i].rstrip()
+          if i >= 1115 and i <= 1135 and line.endswith(")';") and i > 0 and '$date' in lines[i-1] and 'K_TABLE_TEST_USER' in ''.join(lines[max(0,i-15):i]):
+              lines[i] = line.replace(")';", ") RETURNING testuser_id';") + '\n'
+              patched += 1
+              break
+
+      for i in range(len(lines)):
+          line = lines[i].rstrip()
+          if i >= 1115 and i <= 1140 and 'if (! $r = F_db_query($sql, $db))' in line and 'K_TABLE_TEST_USER' in ''.join(lines[max(0,i-15):i]):
+              lines[i] = "    if ($r = F_db_query($sql, $db)) {\n"
+              lines[i+1] = "        $testuser_row = pg_fetch_row($r);\n"
+              lines[i+2] = "        $testuser_id = (int)$testuser_row[0];\n"
+              lines[i+3] = "    } else {\n"
+              lines[i+4] = "        F_display_db_error(false);\n"
+              lines[i+5] = "        return false;\n"
+              lines[i+6] = "    }\n"
+              for k in range(i+7, min(i+14, len(lines))):
+                  s = lines[k].strip()
+                  if s.startswith('// get inserted') or ('F_db_insert_id' in s and 'testuser' in s):
+                      lines[k] = ''
+              patched += 1
+              break
+
+      with open(path, 'w') as f:
+          f.writelines(lines)
+
+      if patched >= 4:
+          print('patched')
+      else:
+          print(f'partial: {patched}/4 patches applied')
+
+- name: Apply INSERT RETURNING patch for PgBouncer compatibility
+  ansible.builtin.command:
+    cmd: python3 /tmp/patch_insert_returning.py
+  register: returning_patch_result
+  changed_when: "'patched' in returning_patch_result.stdout"
+
 # ── File permissions ──────────────────────────────────────────────
 
 - name: Set ownership on TCExam web root
@@ -536,6 +667,22 @@
     path: /etc/nginx/nginx.conf
     regexp: '^\s*worker_processes\s+'
     line: "worker_processes auto;"
+  notify: Restart nginx
+
+- name: Set Nginx keepalive_timeout
+  ansible.builtin.lineinfile:
+    path: /etc/nginx/nginx.conf
+    regexp: '^\s*keepalive_timeout\s+'
+    line: "	keepalive_timeout {{ tcexam_nginx_keepalive_timeout | default('65') }};"
+    insertafter: '^\s*gzip\s+on;'
+  notify: Restart nginx
+
+- name: Set Nginx worker_rlimit_nofile
+  ansible.builtin.lineinfile:
+    path: /etc/nginx/nginx.conf
+    regexp: '^\s*worker_rlimit_nofile\s+'
+    line: "worker_rlimit_nofile {{ tcexam_nginx_worker_rlimit_nofile | default(8192) }};"
+    insertbefore: '^\s*events\s*\{'
   notify: Restart nginx
 
 # ── PHP-FPM configuration ────────────────────────────────────────

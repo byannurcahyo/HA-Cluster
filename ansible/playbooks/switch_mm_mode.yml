@@ -369,6 +369,10 @@
     - name: Flush handlers (restart HAProxy)
       ansible.builtin.meta: flush_handlers
 
+    - name: Load PgBouncer role defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/pgbouncer/defaults/main.yml"
+
     - name: Re-template PgBouncer configuration with new pool_mode
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../roles/pgbouncer/templates/pgbouncer.ini.j2"
@@ -418,7 +422,7 @@
         node_name: "{{ inventory_hostname }}"
         node_index: "{{ node_index }}"
         total_nodes: "{{ total_nodes }}"
-        _seq_mm_write_mode: "{{ mm_write_mode }}"
+        _seq_mm_write_mode: "{{ mm_write_mode | default('single-writer') }}"
 
     - name: Execute sequence sharding SQL
       ansible.builtin.shell: |

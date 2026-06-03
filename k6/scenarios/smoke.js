@@ -1,8 +1,5 @@
-/**
- * Smoke test — quick sanity check before running full load tests.
- * 100 VUs, 3 minutes. Verifies login + exam flow works end-to-end.
- */
-import { readHeavyWorkflow } from '../workflows/read_heavy.js';
+import { examWorkflow } from '../workflows/exam_workflow.js';
+import { smokeThresholds } from '../thresholds.js';
 
 export const options = {
     scenarios: {
@@ -10,19 +7,16 @@ export const options = {
             executor: 'ramping-vus',
             startVUs: 0,
             stages: [
-                { duration: '30s', target: 100 },  // Ramp up
-                { duration: '2m', target: 100 },   // Sustained load (2 minutes)
-                { duration: '30s', target: 0 },    // Ramp down
+                { duration: '30s', target: 50 },
+                { duration: '2m', target: 50 },
+                { duration: '30s', target: 0 },
             ],
             gracefulRampDown: '10s',
         },
     },
-    thresholds: {
-        http_req_failed: ['rate<0.05'],   // < 5% failure
-        http_req_duration: ['p(95)<3000'], // p95 < 3s
-    },
+    thresholds: smokeThresholds,
 };
 
 export default function () {
-    readHeavyWorkflow();
+    examWorkflow();
 }

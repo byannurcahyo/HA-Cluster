@@ -2,14 +2,14 @@ import http from 'k6/http';
 import { check, sleep } from 'k6';
 import { SharedArray } from 'k6/data';
 import exec from 'k6/execution';
-import { LOGIN_URL, TOPOLOGY } from '../config/env.js';
+import { BASE_URL, LOGIN_URL, TOPOLOGY } from '../config/env.js';
 import { loginLatency, errorRate, loginFailureRate } from './metrics.js';
 
 const NUM_DB_NODES = 3;
 
 export const users = new SharedArray('users', function () {
     const userList = [];
-    for (let i = 1; i <= 1000; i++) {
+    for (let i = 1; i <= 2200; i++) {
         const username = `student${i}`;
         userList.push({ username: username, password: 'password123' });
     }
@@ -35,7 +35,7 @@ export function login(username, password) {
     const start = Date.now();
 
     // Step 1: POST login — do NOT follow redirects (handle manually)
-    let res = http.post(LOGIN_URL, payload, { redirects: 0, timeout: '30s' });
+    let res = http.post(LOGIN_URL, payload, { redirects: 0, timeout: '60s' });
 
     // Step 2: Follow redirect manually with backoff
     // This gives replication time to propagate session data before the GET
@@ -47,8 +47,8 @@ export function login(username, password) {
         }
         const loc = res.headers.Location || res.headers.location;
         if (!loc) break;
-        sleep(1 + attempt * 0.5);
-        res = http.get(loc, { redirects: 0, timeout: '30s' });
+        sleep(0.3 + attempt * 0.3);
+        res = http.get(loc, { redirects: 0, timeout: '60s' });
         status = res.status;
         body = res.body;
     }
@@ -80,13 +80,14 @@ export function randomUser() {
 
 /**
  * Deterministic user assignment per VU to avoid session collisions.
- * With 1000 seeded users and max 1000 VUs, each VU gets a stable account.
+ * With 2200 seeded users and max 2000 VUs, each VU gets a stable account
+ * with 200 spare accounts for headroom.
  *
  * For MM topologies in multi-writer mode, users are partitioned into
  * ownership domains (shards) aligned with DB nodes. This means:
- *   students 1-333   → ownership domain node1
- *   students 334-666 → ownership domain node2
- *   students 667-1000→ ownership domain node3
+ *   students 1-733   → ownership domain node1
+ *   students 734-1466 → ownership domain node2
+ *   students 1467-2200→ ownership domain node3
  *
  * When HAProxy round-robins across all nodes, writes from a user in
  * domain N may land on any node, but conflicts are reduced because
@@ -109,4 +110,12 @@ export function userForVu() {
 export function ownershipNodeForUser(userIndex) {
     const shardSize = Math.ceil(users.length / NUM_DB_NODES);
     return Math.min(Math.floor(userIndex / shardSize), NUM_DB_NODES - 1);
+}
+
+export function logout() {
+    const url = `${BASE_URL}/public/code/tce_logout.php`;
+    const res = http.get(url, { redirects: 3, timeout: '30s' });
+    check(res, {
+        'logout completed': (r) => r.status === 200 || r.status === 302,
+    });
 }

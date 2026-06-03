@@ -35,12 +35,18 @@
 
 - name: "Execute sequence sharding SQL on {{ item }}"
   ansible.builtin.shell: |
-    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} --set ON_ERROR_STOP=1 -f /tmp/sequence_sharding_{{ item }}.sql
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} --set ON_ERROR_STOP=1 -f /tmp/sequence_sharding_{{ item }}.sql 2>&1
   become: true
   become_user: postgres
   delegate_to: "{{ item }}"
   register: seq_result
-  changed_when: "'ALTER SEQUENCE' in seq_result.stderr or 'Sharded sequence' in seq_result.stderr"
+  changed_when: "'ALTER SEQUENCE' in seq_result.stdout or 'Sharded sequence' in seq_result.stdout"
+  tags: [logical, sequence_sharding]
+
+- name: "Debug sequence sharding output for {{ item }}"
+  ansible.builtin.debug:
+    var: seq_result.stdout_lines
+  when: seq_result.stdout_lines is defined
   tags: [logical, sequence_sharding]
 
 - name: "Clean up sequence sharding on {{ item }}"

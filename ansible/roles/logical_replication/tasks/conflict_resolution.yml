@@ -1,0 +1,135 @@
+---
+# logical_replication/tasks/conflict_resolution.yml
+#
+# Applies conflict resolution triggers on all DB nodes when in multi-writer mode.
+
+- name: "conflict-resolution: Define TCExam conflict tables"
+  ansible.builtin.set_fact:
+    mm_conflict_tables:
+      - name: tce_tests_users
+        pk_column: id
+        update_columns:
+          - test_id
+          - user_id
+          - test_status
+          - test_comment
+          - test_score
+          - test_total_score
+          - test_ip
+          - test_start_time
+          - test_end_time
+      - name: tce_test_logs
+        pk_column: testlog_id
+        update_columns:
+          - testlog_test_id
+          - testlog_user_id
+          - testlog_question_id
+          - testlog_answer_text
+          - testlog_score
+          - testlog_creation_time
+          - testlog_display_time
+          - testlog_reaction_time
+          - testlog_order
+          - testlog_position
+          - testlog_num_answers
+          - testlog_comment
+      - name: tce_tests
+        pk_column: test_id
+        update_columns:
+          - test_name
+          - test_description
+          - test_begin_time
+          - test_end_time
+          - test_duration_time
+          - test_ip_range
+          - test_score_right
+          - test_score_wrong
+          - test_score_unanswered
+          - test_max_score
+          - test_user_id
+          - test_score_threshold
+          - test_random_questions_select
+          - test_random_questions_order
+          - test_random_answers_select
+          - test_random_answers_order
+          - test_comment
+          - test_enabled
+      - name: tce_users
+        pk_column: user_id
+        update_columns:
+          - user_name
+          - user_password
+          - user_email
+          - user_regdate
+          - user_ip
+          - user_firstname
+          - user_lastname
+          - user_birth_date
+          - user_birth_city
+          - user_regnumber
+          - user_ssn
+          - user_level
+          - user_otpkey
+  run_once: true
+
+- name: "conflict-resolution: Render conflict resolution SQL"
+  ansible.builtin.template:
+    src: conflict_resolution_triggers.sql.j2
+    dest: "/tmp/conflict_resolution_triggers.sql"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  become: true
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "conflict-resolution: Execute conflict resolution SQL on all DB nodes"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} --set ON_ERROR_STOP=1 -f /tmp/conflict_resolution_triggers.sql
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: conflict_result
+  changed_when: "'CREATE' in conflict_result.stdout or 'ALTER' in conflict_result.stdout"
+  failed_when: conflict_result.rc != 0 and 'does not exist' not in conflict_result.stderr
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "conflict-resolution: Clean up SQL files"
+  ansible.builtin.file:
+    path: "/tmp/conflict_resolution_triggers.sql"
+    state: absent
+  become: true
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "conflict-resolution: Verify triggers are created on all nodes"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+      "SELECT COALESCE(string_agg(tgname, ', '), 'NO_TRIGGERS_YET') FROM pg_trigger WHERE tgname LIKE 'mm_%';"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: trigger_check
+  changed_when: false
+  failed_when: false
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "conflict-resolution: Report trigger status"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout | default('N/A') }}"
+  loop: "{{ trigger_check.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true

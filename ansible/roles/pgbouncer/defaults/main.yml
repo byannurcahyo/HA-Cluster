@@ -22,7 +22,7 @@ pgbouncer_listen_port: 6432
 #   3. Logical replication lag ~100ms << K6 login backoff 1-2s
 #   4. TCExam uses no PG session-level state (SET, temp tables)
 # - statement: connection returned after each statement (most aggressive, unused)
-pgbouncer_pool_mode: "transaction"
+pgbouncer_pool_mode: "{{ 'session' if topology in ['mm-ring', 'mm-triangle'] else 'transaction' }}"
 
 # --- Pool Sizing ---
 # max_client_conn: Max connections from PHP-FPM to PgBouncer

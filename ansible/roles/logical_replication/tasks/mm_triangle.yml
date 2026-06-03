@@ -192,8 +192,8 @@
     sub_name: "{{ item.sub_name }}"
     pub_name: "{{ item.pub_name }}"
     publisher_fqdn: "{{ item.publisher_fqdn }}"
-    copy_data: "{{ false if mm_write_mode == 'multi-writer' else logical_replication_copy_data }}"
-    origin: "{{ logical_replication_origin }}"
+    copy_data: "{{ logical_replication_copy_data }}"
+    origin: "{{ 'any' if (mm_write_mode | default('single-writer') == 'multi-writer') else logical_replication_origin }}"
   delegate_to: "{{ item.subscriber }}"
   loop: "{{ triangle_subscriptions }}"
   loop_control:
@@ -213,6 +213,21 @@
   loop_control:
     label: "{{ item.sub_name }}"
   run_once: true
+  tags: [logical, mm-triangle]
+
+- name: "mm-triangle: Refresh publication on all subscriptions (required when copy_data=false)"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -c "ALTER SUBSCRIPTION {{ item.sub_name }} REFRESH PUBLICATION;"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item.subscriber }}"
+  register: refresh_result
+  changed_when: "'ALTER SUBSCRIPTION' in refresh_result.stdout"
+  loop: "{{ triangle_subscriptions }}"
+  loop_control:
+    label: "{{ item.sub_name }}"
+  run_once: true
+  when: mm_write_mode | default('single-writer') == 'multi-writer'
   tags: [logical, mm-triangle]
 
 - name: "mm-triangle: Clean up subscription SQL files"

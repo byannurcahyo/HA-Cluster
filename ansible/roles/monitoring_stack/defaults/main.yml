@@ -39,7 +39,7 @@ prometheus_log_level: "info"
 
 # External URL dipakai kalau Prometheus di-akses via reverse proxy
 # Untuk skripsi ini, Prometheus di-expose via Nginx di /prometheus/
-prometheus_external_url: "http://core.{{ domain }}/prometheus/"
+prometheus_external_url: "http://monitoring.{{ domain }}/prometheus/"
 prometheus_route_prefix: "/prometheus/"
 
 # Port untuk berbagai exporters yang akan di-scrape Prometheus
@@ -70,8 +70,8 @@ grafana_version: "11.3.0"
 
 grafana_port: 3000
 grafana_address: "0.0.0.0"  # Listen di semua interfaces
-grafana_domain: "core.{{ domain }}"
-grafana_subpath: "/grafana/"  # Grafana di-akses via /grafana/ (bukan root)
+grafana_domain: "monitoring.{{ domain }}"
+grafana_subpath: "/"  # Grafana di-akses via /grafana/ (bukan root)
 grafana_root_url: "http://{{ grafana_domain }}{{ grafana_subpath }}"
 grafana_serve_from_sub_path: true
 

@@ -61,6 +61,28 @@
   loop: "{{ sysctl_params | dict2items }}"
   tags: [config]
 
+- name: Apply DB node specific sysctl tuning
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_set: true
+    state: present
+    reload: true
+  loop: "{{ db_node_sysctl_params | default({}) | dict2items }}"
+  when: inventory_hostname in groups['db_nodes']
+  tags: [config]
+
+- name: Apply core node specific sysctl tuning
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_set: true
+    state: present
+    reload: true
+  loop: "{{ core_node_sysctl_params | default({}) | dict2items }}"
+  when: inventory_hostname in groups['core_node']
+  tags: [config]
+
 - name: Configure UFW defaults — deny incoming
   community.general.ufw:
     direction: incoming
@@ -126,4 +148,51 @@
     value: "1"
     state: present
     reload: true
+  tags: [config]
+
+- name: Disable Transparent Huge Pages (THP)
+  ansible.builtin.shell: |
+    echo never > /sys/kernel/mm/transparent_hugepage/enabled
+    echo never > /sys/kernel/mm/transparent_hugepage/defrag
+  changed_when: false
+  when: ansible_os_family == "Debian"
+  tags: [config]
+
+- name: Persist THP disable via rc.local
+  ansible.builtin.blockinfile:
+    path: /etc/rc.local
+    create: true
+    mode: "0755"
+    block: |
+      #!/bin/bash
+      echo never > /sys/kernel/mm/transparent_hugepage/enabled
+      echo never > /sys/kernel/mm/transparent_hugepage/defrag
+      exit 0
+  when: ansible_os_family == "Debian"
+  tags: [config]
+
+- name: Set file descriptor limits for postgres user
+  ansible.builtin.copy:
+    dest: /etc/security/limits.d/postgres.conf
+    content: |
+      postgres soft nofile 65536
+      postgres hard nofile 65536
+      postgres soft nproc 65536
+      postgres hard nproc 65536
+    owner: root
+    group: root
+    mode: "0644"
+  when: inventory_hostname in groups['db_nodes']
+  tags: [config]
+
+- name: Set file descriptor limits for pgbouncer user
+  ansible.builtin.copy:
+    dest: /etc/security/limits.d/pgbouncer.conf
+    content: |
+      postgres soft nofile 65536
+      postgres hard nofile 65536
+    owner: root
+    group: root
+    mode: "0644"
+  when: inventory_hostname in groups['core_node']
   tags: [config]

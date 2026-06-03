@@ -10,12 +10,38 @@ postgresql_wal_level: >-
 postgresql_max_wal_senders: 10
 postgresql_max_replication_slots: 10
 postgresql_wal_keep_size: "512MB"
-postgresql_max_worker_processes: 10
 postgresql_max_logical_replication_workers: 10
 postgresql_track_commit_timestamp: >-
   {{ 'on' if topology in ['mm-ring', 'mm-triangle'] else 'off' }}
 
-# --- Patroni pg_hba rules ---
+# --- PostgreSQL Performance Tuning (2-core/4GB nodes) ---
+# shared_buffers: 25% of RAM = 1GB
+# work_mem: reduced from 16MB to 4MB (2000 conn × 4MB = 8GB max, fits in 4GB with OS headroom)
+# effective_cache_size: 75% of RAM = 3GB
+# synchronous_commit: off for MM (logical replication is async anyway, reduces write latency)
+# jit: off for simple OLTP queries (TCExam is simple SELECT/INSERT, JIT overhead > benefit)
+postgresql_shared_buffers: "1GB"
+postgresql_work_mem: "4MB"
+postgresql_effective_cache_size: "3GB"
+postgresql_synchronous_commit: >-
+  {{ 'off' if topology in ['mm-ring', 'mm-triangle'] else 'on' }}
+postgresql_jit: "off"
+
+postgresql_wal_buffers: "64MB"
+postgresql_maintenance_work_mem: "256MB"
+postgresql_autovacuum_work_mem: "128MB"
+postgresql_max_wal_size: "2GB"
+postgresql_min_wal_size: "512MB"
+postgresql_checkpoint_timeout: "10min"
+postgresql_hot_standby_feedback: "on"
+postgresql_max_parallel_maintenance_workers: 1
+
+postgresql_wal_compression: >-
+  {{ 'zstd' if postgresql_version is version('17', '>=') else 'on' }}
+
+postgresql_max_worker_processes: >-
+  {{ 10 if topology in ['mm-ring', 'mm-triangle'] else 4 }}
+
 patroni_pg_hba:
   - "local all all trust"
   - "host all all 127.0.0.1/32 trust"

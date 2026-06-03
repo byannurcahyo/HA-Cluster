@@ -6,14 +6,13 @@
 # --- HAProxy ---
 # maxconn: Total concurrent connections HAProxy can handle
 # server_maxconn: Per-backend server connection limit
-# Increased from 64 to 300 to reduce queue time with 1000 VUs
-# Calculation: 1000 VUs / 3 nodes ≈ 333 per node, set 300 for safety margin
+# For 2000 VUs stress test: 2000 / 3 nodes ≈ 667 per node, set 500 for safety
 haproxy_maxconn: 4096
-haproxy_server_maxconn: 300
+haproxy_server_maxconn: 500
 haproxy_connect_timeout: 5000
-haproxy_client_timeout: 60000
-haproxy_server_timeout: 60000
-haproxy_queue_timeout: 5000
+haproxy_client_timeout: 120000
+haproxy_server_timeout: 120000
+haproxy_queue_timeout: 10000
 haproxy_check_interval: 3000
 haproxy_check_fall: 3
 haproxy_check_rise: 2
@@ -22,12 +21,11 @@ haproxy_check_rise: 2
 # Connection pooler sitting between PHP-FPM and HAProxy
 # Reduces PostgreSQL connection overhead and enables R/W splitting
 #
-# Pool sizing for 200 PHP-FPM workers (static) with 2 databases (write + read):
-# - 200 workers can open up to 400 client connections (write + read per request)
-# - default_pool_size=100: 100 actual PG connections per database alias
-# - min_pool_size=20: keep 20 warm connections ready (avoid cold start)
-# - reserve_pool_size=50: burst capacity when pool exhausted
-# - max_client_conn=1000: headroom for 200 workers × 2 databases + overhead
+# Pool sizing for stress test (2000 VUs, 3 DB nodes):
+# - max_client_conn=2000: match peak VU count
+# - default_pool_size=250: 83 per node × 3 nodes, matches PHP-FPM max_children
+# - min_pool_size=50: keep warm connections ready
+# - reserve_pool_size=100: burst capacity when pool exhausted
 #
 # Pool mode: session for MM (connection persists per PHP session to prevent
 # round-robin hop between nodes which breaks read-after-write consistency),
@@ -35,11 +33,11 @@ haproxy_check_rise: 2
 pgbouncer_listen_addr: "127.0.0.1"
 pgbouncer_listen_port: 6432
 pgbouncer_pool_mode: "{{ 'session' if topology in ['mm-ring', 'mm-triangle'] else 'transaction' }}"
-pgbouncer_max_client_conn: 1000
-pgbouncer_default_pool_size: 100
-pgbouncer_min_pool_size: 20
-pgbouncer_reserve_pool_size: 50
-pgbouncer_reserve_pool_timeout: 2
+pgbouncer_max_client_conn: 2000
+pgbouncer_default_pool_size: 250
+pgbouncer_min_pool_size: 50
+pgbouncer_reserve_pool_size: 100
+pgbouncer_reserve_pool_timeout: 5
 pgbouncer_query_wait_timeout: 120
 
 # --- Prometheus ---

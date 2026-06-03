@@ -32,8 +32,11 @@ deploy-monitoring: ## Deploy monitoring stack only
 deploy-app: ## Deploy TCExam application only (includes PgBouncer)
 	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/deploy.yml -e "topology=$(TOPOLOGY)" $(VAULT_ARGS) --tags tcexam,loadbalancer,pgbouncer
 
-switch: ## Switch cluster topology
+switch: ## Switch cluster topology. make switch TOPOLOGY=mm-triangle MODE=multi-writer
 	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/switch_topology.yml -e "topology=$(TOPOLOGY)" $(VAULT_ARGS)
+ifdef MODE
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/switch_mm_mode.yml -e "topology=$(TOPOLOGY) mm_write_mode=$(MODE)" $(VAULT_ARGS)
+endif
 
 seed: ## Seed TCExam test data
 	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/seed_data.yml -e "topology=$(TOPOLOGY)" $(VAULT_ARGS)
@@ -41,19 +44,25 @@ seed: ## Seed TCExam test data
 verify: ## Verify cluster health
 	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/verify_cluster.yml -e "topology=$(TOPOLOGY)" $(VAULT_ARGS)
 
-reset: ## Full reset and re-init topology
-	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/reset_topology.yml -e "topology=$(TOPOLOGY)" $(VAULT_ARGS)
+reset: ## Full reset and re-init topology. MM auto-deploys as multi-writer. Override: MODE=single-writer
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/reset_topology.yml -e "topology=$(TOPOLOGY)$(if $(MODE), mm_write_mode=$(MODE),)" $(VAULT_ARGS)
 
 test: clean-testdata ## Run K6 load test. make test SCENARIO=failover VUS=1000 INJECT_AT=20
 	cd k6 && ./run.sh --topology $(TOPOLOGY) --scenario $(SCENARIO) $(if $(VUS),--vus $(VUS)) --inject-at "$(INJECT_AT)" --inject-node $(INJECT_NODE) $(K6_ARGS)
 
 clean-testdata: ## Truncate leftover test sessions/logs from previous runs
-	ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no root@152.42.204.161 \
-	  "PGPASSWORD='Ooyaeboo7nahphog' psql -h 127.0.0.1 -p 5000 -U tcexam -d tcexam -c \"TRUNCATE TABLE tce_tests_logs_answers CASCADE; TRUNCATE TABLE tce_tests_logs CASCADE; TRUNCATE TABLE tce_sessions CASCADE; UPDATE tce_tests_users SET testuser_status=0 WHERE testuser_status IN (1,3);\""
+	@for node_ip in 43.156.180.191 43.128.114.167 101.32.168.243; do \
+	  echo "Cleaning test data on $$node_ip..."; \
+	  ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no root@$$node_ip \
+	    "PGPASSWORD='Ooyaeboo7nahphog' psql -h 127.0.0.1 -p 5432 -U tcexam -d tcexam -c \"TRUNCATE TABLE tce_tests_logs_answers CASCADE; TRUNCATE TABLE tce_tests_logs CASCADE; TRUNCATE TABLE tce_sessions CASCADE; TRUNCATE TABLE tce_tests_users CASCADE; TRUNCATE TABLE tce_testuser_stat CASCADE;\"" 2>/dev/null || true; \
+	done
 
 clean-alldata: ## ⚠️  DANGEROUS: Reset ALL test data including pre-registrations (requires make reset after)
-	ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no root@152.42.204.161 \
-	  "PGPASSWORD='Ooyaeboo7nahphog' psql -h 127.0.0.1 -p 5000 -U tcexam -d tcexam -c \"TRUNCATE TABLE tce_tests_logs_answers RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_tests_logs RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_tests_users RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_sessions RESTART IDENTITY CASCADE;\""
+	@for node_ip in 43.156.180.191 43.128.114.167 101.32.168.243; do \
+	  echo "Cleaning ALL data on $$node_ip..."; \
+	  ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no root@$$node_ip \
+	    "PGPASSWORD='Ooyaeboo7nahphog' psql -h 127.0.0.1 -p 5432 -U tcexam -d tcexam -c \"TRUNCATE TABLE tce_tests_logs_answers RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_tests_logs RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_tests_users RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_testuser_stat RESTART IDENTITY CASCADE; TRUNCATE TABLE tce_sessions RESTART IDENTITY CASCADE;\"" 2>/dev/null || true; \
+	done
 
 report: ## Generate analysis report. make report TOPOLOGY=ms-ring SCENARIO=failover
 	@if [ ! -d venv_reporting ]; then echo "Creating venv_reporting..." && python3 -m venv venv_reporting && ./venv_reporting/bin/pip install -q -r scripts/reporting/requirements.txt; fi

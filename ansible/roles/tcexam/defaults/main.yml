@@ -96,18 +96,17 @@ tcexam_redis_host: "127.0.0.1"
 tcexam_redis_port: 6379
 
 # PHP-FPM pool tuning
-# Default: 2 CPUs, 4GB RAM configuration
-# Core node override (host_vars/core.yml): 4 CPUs, 8GB RAM, static pm, 200 children
+# Core node: 4 CPUs, 8GB RAM
 #
 # Worker count rationale: this workload is DB-I/O-bound (~90% wait on PG).
 # Each PHP-FPM worker consumes ~30 MB RSS.
 #
 # Dynamic pool configuration:
-# - max_children=120: Peak capacity, allows up to 120 concurrent PHP requests
-#   At 120 workers: ~3.6 GB RSS, acceptable with PgBouncer reducing PG load
-# - start_servers=40: Initial workers at startup (warm start)
-# - min_spare=30: Keep 30 idle workers ready (avoid cold start latency)
-# - max_spare=60: Don't keep more than 60 idle (memory efficiency)
+# - max_children=250: Peak capacity for 2000 VU stress test
+#   At 250 workers: ~7.5 GB RSS, viable on 8GB core node
+# - start_servers=80: Initial workers at startup (warm start)
+# - min_spare=50: Keep 50 idle workers ready (avoid cold start latency)
+# - max_spare=120: Don't keep more than 120 idle (memory efficiency)
 #
 # With PgBouncer connection pooling, we can safely run more PHP workers
 # because each worker no longer holds a dedicated PostgreSQL connection.
@@ -115,10 +114,10 @@ tcexam_redis_port: 6379
 # listen.backlog=4096 ensures nginx does not drop connections when all
 # workers are momentarily busy (queues in kernel socket buffer instead).
 tcexam_fpm_pm: "dynamic"
-tcexam_fpm_max_children: 120
-tcexam_fpm_start_servers: 40
-tcexam_fpm_min_spare_servers: 30
-tcexam_fpm_max_spare_servers: 60
+tcexam_fpm_max_children: 250
+tcexam_fpm_start_servers: 80
+tcexam_fpm_min_spare_servers: 50
+tcexam_fpm_max_spare_servers: 120
 tcexam_fpm_max_requests: 10000
 tcexam_fpm_listen_backlog: 4096
 

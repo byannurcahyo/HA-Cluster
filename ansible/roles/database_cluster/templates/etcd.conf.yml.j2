@@ -11,4 +11,10 @@ initial-advertise-peer-urls: 'http://{{ ansible_host }}:{{ etcd_peer_port }}'
 
 initial-cluster: '{% for node in db_node_list %}{{ node.name }}=http://{{ node.fqdn }}:{{ etcd_peer_port }}{% if not loop.last %},{% endif %}{% endfor %}'
 initial-cluster-token: '{{ etcd_cluster_token }}'
-initial-cluster-state: 'new'
+initial-cluster-state: '{{ etcd_initial_cluster_state | default("new") }}'
+
+heartbeat-interval: {{ etcd_heartbeat_interval | default(100) }}
+election-timeout: {{ etcd_election_timeout | default(1000) }}
+auto-compaction-retention: "1h"
+snapshot-count: {{ etcd_snapshot_count | default(10000) }}
+quota-backend-bytes: {{ etcd_quota_backend_bytes | default(2147483648) }}
