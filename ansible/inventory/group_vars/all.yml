@@ -1,29 +1,20 @@
 ---
 # =============================================================================
-# Global Variables — Shared across ALL hosts
+# Global Variables — shared across all hosts.
 # =============================================================================
-# File ini berisi semua variabel global yang digunakan di semua server.
-# 
-# Catatan Pembelajaran:
-# Awalnya saya pisahkan variabel ke banyak file terpisah per komponen, tapi
-# ternyata malah bikin bingung dan harus buka banyak file untuk lihat config.
-# Untuk skripsi, lebih baik terpusat di sini (kecuali yang benar-benar spesifik
-# per group seperti firewall rules).
-# =============================================================================
+# Centralized for discoverability; group-specific overrides live in
+# db_nodes.yml / core_node.yml / monitoring_node.yml.
 
 # --- Domain ---
-# Domain yang digunakan untuk semua server. Semua hostname akan jadi subdomain
-# dari domain ini (node1.byannurcahyo.my.id, monitoring.byannurcahyo.my.id, dll)
+# Domain shared by all servers. All hostnames become subdomains of this domain
+# (node1.byannurcahyo.my.id, monitoring.byannurcahyo.my.id, etc.)
 domain: "byannurcahyo.my.id"
 
 # --- Topology ---
-# Ada 4 topology yang di-support di skripsi ini:
-# - ms-ring: Master-Slave dengan streaming replication (3 node dalam ring)
-# - ms-triangle: Master-Slave dengan streaming replication (3 node dalam triangle)
-# - mm-ring: Multi-Master dengan logical replication (3 node dalam ring)
-# - mm-triangle: Multi-Master dengan logical replication (3 node dalam triangle)
-# Default: ms-ring (paling stabil dan mudah di-manage)
-# Override saat deployment: -e "topology=mm-triangle"
+# Supported topologies:
+# - ms-ring / ms-triangle: streaming replication (ms = single primary)
+# - mm-ring / mm-triangle: pglogical active-active multi-master
+# Default ms-ring (most stable). Override at deploy: -e "topology=mm-triangle"
 topology: "ms-ring"
 valid_topologies:
   - "ms-ring"
@@ -43,11 +34,8 @@ valid_mm_write_modes:
 mm_primary_writer_node: "node1"
 
 # --- PostgreSQL Configuration ---
-# PostgreSQL 17 adalah versi terbaru saat skripsi ini dibuat (rilis Sept 2024).
-# Saya pilih versi 17 karena:
-# - Support logical replication yang lebih baik (untuk multi-master)
-# - Performance improvement untuk high-concurrency workload
-# - Better monitoring metrics exposure
+# PostgreSQL 17 (released Sept 2024): stronger logical replication for
+# multi-master, better high-concurrency throughput, richer monitoring metrics.
 postgresql_version: "17"
 postgresql_port: 5432
 postgresql_data_dir: "/var/lib/postgresql/{{ postgresql_version }}/main"
@@ -55,47 +43,45 @@ postgresql_bin_dir: "/usr/lib/postgresql/{{ postgresql_version }}/bin"
 postgresql_config_dir: "/etc/postgresql/{{ postgresql_version }}/main"
 postgresql_superuser: "postgres"
 
-# Max connections di-set 1000 untuk baseline test dengan 1000 concurrent VUs
-# Baseline test menggunakan 1000 VUs, jadi perlu connection pool yang cukup
-# Max connections reduced from 1000 to 400: PgBouncer pooling limits actual concurrent PG connections
-# to ~250 (pool_size). 400 provides headroom for monitoring + system connections.
+# Max connections = 400: PgBouncer pooling caps actual concurrent PG connections
+# at ~250 (pool_size), so 400 leaves headroom for monitoring and system sessions.
 postgresql_max_connections: 400
 
 # --- Patroni (PostgreSQL HA Manager) ---
-# Patroni adalah tool yang membuat PostgreSQL jadi highly available.
-# Version 4.1.0 adalah latest stable version.
+# Patroni is the tool that makes PostgreSQL highly available.
+# Version 4.1.0 is the latest stable version.
 patroni_version: "4.1.0"
-patroni_rest_port: 8008  # REST API untuk health check dan control
+patroni_rest_port: 8008  # REST API for health checks and control
 
-# Users untuk replication
-patroni_replication_user: "replicator"  # User untuk streaming replication
-patroni_rewind_user: "rewind_user"      # User untuk pg_rewind (rebuild replica)
+# Users for replication
+patroni_replication_user: "replicator"  # User for streaming replication
+patroni_rewind_user: "rewind_user"      # User for pg_rewind (replica rebuild)
 
-# Cluster scope: nama cluster di etcd. Untuk multi-master, tiap node punya
-# scope sendiri (pgcluster-node1, pgcluster-node2, dll). Untuk master-slave,
-# semua node dalam satu scope (pgcluster).
+# Cluster scope: the cluster name in etcd. For multi-master, each node has its
+# own scope (pgcluster-node1, pgcluster-node2, etc.). For master-slave, all
+# nodes share one scope (pgcluster).
 patroni_scope: "pgcluster"
 patroni_namespace: "/service"
 
 # --- etcd (Distributed Configuration Store) ---
-# etcd digunakan untuk menyimpan metadata cluster (leader info, config, dll).
-# Patroni menggunakan etcd untuk leader election dan coordination.
-etcd_client_port: 2379  # Port untuk client communication
-etcd_peer_port: 2380    # Port untuk peer-to-peer communication
+# etcd stores cluster metadata (leader info, config, etc.).
+# Patroni uses etcd for leader election and coordination.
+etcd_client_port: 2379  # Port for client communication
+etcd_peer_port: 2380    # Port for peer-to-peer communication
 etcd_cluster_token: "pgcluster-etcd"
 etcd_data_dir: "/var/lib/etcd"
 etcd_config_dir: "/etc/etcd"
 
 # --- HAProxy (Load Balancer) ---
-# HAProxy routing traffic ke PostgreSQL cluster. Ada 2 backend:
-# - Write backend (port 5000): untuk INSERT/UPDATE/DELETE, route ke primary saja
-# - Read backend (port 5001): untuk SELECT, route ke semua node (load distribution)
+# HAProxy routes traffic to the PostgreSQL cluster. There are 2 backends:
+# - Write backend (port 5000): for INSERT/UPDATE/DELETE, routed to the primary only
+# - Read backend (port 5001): for SELECT, routed to all nodes (load distribution)
 haproxy_write_port: 5000  # Read-Write port (primary only)
 haproxy_read_port: 5001   # Read-Only port (all nodes)
-haproxy_stats_port: 7000  # Stats page untuk monitoring HAProxy
+haproxy_stats_port: 7000  # Stats page for HAProxy monitoring
 
 # --- Monitoring Stack ---
-# Prometheus scrape metrics dari exporters, Grafana visualisasi data.
+# Prometheus scrapes metrics from exporters; Grafana visualizes the data.
 prometheus_port: 9090
 grafana_port: 3000
 
@@ -105,46 +91,43 @@ postgres_exporter_port: 9187  # PostgreSQL metrics (connections, queries, replic
 haproxy_exporter_port: 9101   # HAProxy metrics (request rate, backend status)
 
 # --- TCExam Application ---
-# TCExam adalah aplikasi exam online yang digunakan untuk load testing.
-# Data Indonesian language exam questions (59 soal jaringan komputer SMK).
+# TCExam is the online exam application under load test.
+# Question bank: Indonesian networking questions (see scripts/seeder).
 tcexam_db_name: "tcexam"
 tcexam_db_user: "tcexam"
 tcexam_web_root: "/var/www/tcexam"
 tcexam_repo: "https://github.com/tecnickcom/tcexam.git"
 
 # --- DB Nodes List ---
-# List semua database nodes untuk iterasi di templates (etcd, Patroni, HAProxy)
-# IP address adalah public IP dari Tencent Cloud
+# List of all database nodes for iteration in templates (etcd, Patroni, HAProxy).
+# IP addresses are public IPs from Tencent Cloud.
 db_node_list:
   - name: node1
     fqdn: "node1.{{ domain }}"
-    ip: "43.156.180.191"
+    ip: "43.156.2.132"
   - name: node2
     fqdn: "node2.{{ domain }}"
-    ip: "43.128.114.167"
+    ip: "43.134.67.107"
   - name: node3
     fqdn: "node3.{{ domain }}"
-    ip: "101.32.168.243"
+    ip: "150.109.17.36"
 
 # --- System Configuration ---
-# Timezone untuk semua server (Indonesia Western Time)
+# Timezone for all servers (Indonesia Western Time)
 system_timezone: "Asia/Jakarta"
 
-# NTP servers untuk time synchronization (penting untuk replication)
+# NTP servers for time synchronization (important for replication)
 ntp_servers:
   - "0.id.pool.ntp.org"
   - "1.id.pool.ntp.org"
   - "2.id.pool.ntp.org"
 
 # --- System Tuning ---
-# Kernel parameters untuk optimize network dan memory management.
-# Catatan Pembelajaran:
-# - vm.overcommit_memory=1: Sempat pakai mode 2 (strict), tapi PHP-FPM gagal fork workers
-#   karena kernel menghitung memory_limit PHP sebagai virtual allocation. Mode 1 (heuristic)
-#   lebih cocok untuk aplikasi web dengan banyak workers.
-# - net.core.somaxconn: Dinaikkan dari default 128 ke 65535 untuk handle burst connections
-# - net.ipv4.tcp_fin_timeout: Turunkan dari 60s ke 15s untuk faster socket recycling
-# - fs.file-max: Naikkan untuk handle 2000+ concurrent connections
+# Kernel parameters for network and memory tuning.
+# - vm.overcommit_memory=1: mode 2 (strict) starved PHP-FPM workers (the kernel
+#   counts PHP memory_limit as virtual allocation); heuristic mode 1 suits many web workers.
+# - somaxconn raised to 65535 for burst connections; tcp_fin_timeout lowered to 15s
+#   for faster socket recycling; fs.file-max raised for 2000+ concurrent connections.
 sysctl_params:
   vm.swappiness: 1  # Minimize swap usage (prefer RAM)
   vm.overcommit_memory: 1  # Allow overcommit (heuristic mode)

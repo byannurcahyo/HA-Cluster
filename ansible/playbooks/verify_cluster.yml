@@ -5,14 +5,14 @@
 # Usage:
 #   ansible-playbook playbooks/verify_cluster.yml -e "topology=ms-ring" --vault-password-file .vault-password
 
-- name: Verify cluster health
+- name: "Verify cluster health"
   hosts: db_nodes
   become: true
   gather_facts: true
   vars_files:
     - ../vault/secrets.yml
   tasks:
-    - name: Check etcd cluster health
+    - name: "Check etcd cluster health"
       ansible.builtin.shell: >
         ETCDCTL_API=3 /usr/local/bin/etcdctl
         --endpoints=http://{{ ansible_host }}:{{ etcd_client_port }}
@@ -21,12 +21,12 @@
       changed_when: false
       tags: [verify, etcd]
 
-    - name: Display etcd health
+    - name: "Display etcd health"
       ansible.builtin.debug:
         msg: "etcd on {{ inventory_hostname }}: {{ etcd_health.stdout }}"
       tags: [verify, etcd]
 
-    - name: Check Patroni REST API status
+    - name: "Check Patroni REST API status"
       ansible.builtin.uri:
         url: "http://{{ ansible_host }}:{{ patroni_rest_port }}/patroni"
         method: GET
@@ -35,7 +35,7 @@
       register: patroni_status
       tags: [verify, patroni]
 
-    - name: Display Patroni status
+    - name: "Display Patroni status"
       ansible.builtin.debug:
         msg: >
           Patroni {{ inventory_hostname }}:
@@ -44,7 +44,7 @@
           scope={{ (patroni_status.json).patroni.scope }}
       tags: [verify, patroni]
 
-    - name: Check if node is primary
+    - name: "Check if node is primary"
       ansible.builtin.uri:
         url: "http://{{ ansible_host }}:{{ patroni_rest_port }}/primary"
         method: GET
@@ -52,12 +52,12 @@
       register: primary_check
       tags: [verify, patroni]
 
-    - name: Display primary status
+    - name: "Display primary status"
       ansible.builtin.debug:
         msg: "{{ inventory_hostname }} is {{ 'PRIMARY' if primary_check.status == 200 else 'REPLICA' }}"
       tags: [verify, patroni]
 
-    - name: Check PostgreSQL connectivity
+    - name: "Check PostgreSQL connectivity"
       become_user: postgres
       ansible.builtin.shell: >
         {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -c "SELECT version();" -t
@@ -65,13 +65,13 @@
       changed_when: false
       tags: [verify, postgresql]
 
-    - name: Display PostgreSQL version
+    - name: "Display PostgreSQL version"
       ansible.builtin.debug:
         msg: "PostgreSQL on {{ inventory_hostname }}: {{ pg_version.stdout | trim }}"
       tags: [verify, postgresql]
 
     # Streaming replication checks (MS topologies)
-    - name: Check streaming replication status
+    - name: "Check streaming replication status"
       become_user: postgres
       ansible.builtin.shell: >
         {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -c
@@ -85,7 +85,7 @@
         - primary_check.status == 200
       tags: [verify, replication]
 
-    - name: Display replication status
+    - name: "Display replication status"
       ansible.builtin.debug:
         msg: "Replication from {{ inventory_hostname }}: {{ repl_status.stdout | default('N/A') }}"
       when:
@@ -94,7 +94,7 @@
       tags: [verify, replication]
 
     # Replication lag check (replicas only, MS topologies)
-    - name: Check replication lag on replica
+    - name: "Check replication lag on replica"
       become_user: postgres
       ansible.builtin.shell: >
         {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -c
@@ -108,7 +108,7 @@
         - primary_check.status == 503
       tags: [verify, replication]
 
-    - name: Display replication lag
+    - name: "Display replication lag"
       ansible.builtin.debug:
         msg: "Replication lag on {{ inventory_hostname }}: {{ replica_lag.stdout | default('N/A') | trim }} seconds"
       when:
@@ -117,7 +117,7 @@
       tags: [verify, replication]
 
     # Logical replication checks (MM topologies)
-    - name: Check logical subscription status
+    - name: "Check logical subscription status"
       become_user: postgres
       ansible.builtin.shell: >
         {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -c
@@ -128,13 +128,13 @@
       when: topology in ['mm-ring', 'mm-triangle']
       tags: [verify, replication]
 
-    - name: Display logical subscription status
+    - name: "Display logical subscription status"
       ansible.builtin.debug:
         msg: "Subscriptions on {{ inventory_hostname }}: {{ sub_status.stdout | default('N/A') }}"
       when: topology in ['mm-ring', 'mm-triangle']
       tags: [verify, replication]
 
-    - name: Check logical publication status
+    - name: "Check logical publication status"
       become_user: postgres
       ansible.builtin.shell: >
         {{ postgresql_bin_dir }}/psql -p {{ postgresql_port }} -c
@@ -144,18 +144,18 @@
       when: topology in ['mm-ring', 'mm-triangle']
       tags: [verify, replication]
 
-    - name: Display logical publication status
+    - name: "Display logical publication status"
       ansible.builtin.debug:
         msg: "Publications on {{ inventory_hostname }}: {{ pub_status.stdout | default('N/A') }}"
       when: topology in ['mm-ring', 'mm-triangle']
       tags: [verify, replication]
 
-- name: Cluster summary
+- name: "Cluster summary"
   hosts: localhost
   connection: local
   gather_facts: false
   tasks:
-    - name: Display cluster summary
+    - name: "Display cluster summary"
       ansible.builtin.debug:
         msg:
           - "============================================"

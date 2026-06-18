@@ -2,8 +2,8 @@
 # =============================================================================
 # Node1 Host Variables
 # =============================================================================
-# NOTE: Replace vault-encrypted values with actual encrypted strings using:
-#   ansible-vault encrypt_string --vault-password-file .vault-password 'PASSWORD' --name 'var_name'
+# Secrets are vault-encrypted. Rotate via:
+#   ansible-vault encrypt_string --vault-password-file .vault-password 'SECRET' --name 'var_name'
 
 ansible_user: root
 ansible_become_password: !vault |

@@ -1,4 +1,4 @@
-"""Collector for failover timing logs produced by inject_failure.sh and record_rto.sh."""
+"""Collector for failover timing logs produced by auto_inject.sh."""
 
 import re
 from pathlib import Path
@@ -19,8 +19,20 @@ class FailoverLogCollector:
         Returns:
             Path to the failover log file, or None.
         """
-        for subdir in [scenario, "failover"]:
+        search_dirs = [scenario, "failover"]
+        if scenario not in ("failover",):
+            search_dirs.insert(0, scenario)
+
+        for subdir in search_dirs:
             base = Path(results_dir) / subdir
+
+            timestamped = sorted(
+                base.glob(f"{topology}_failover_*.log"),
+                key=lambda p: p.stat().st_mtime,
+            )
+            if timestamped:
+                return timestamped[-1]
+
             candidate = base / f"{topology}_failover.log"
             if candidate.exists():
                 return candidate

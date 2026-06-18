@@ -17,9 +17,11 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 import psycopg2
@@ -33,7 +35,12 @@ DEFAULT_DB: str = "tcexam"
 DEFAULT_USER: str = "postgres"
 DEFAULT_PASSWORD: str = os.environ.get("PG_PASSWORD", "")
 
-DEFAULT_CHECKSUM_TABLES: list[str] = ["tce_tests_logs"]
+DEFAULT_CHECKSUM_TABLES: list[str] = [
+    "tce_tests_logs",
+    "tce_tests_logs_answers",
+    "tce_tests_users",
+    "tce_sessions",
+]
 
 MM_TOPOLOGIES = ["mm-ring", "mm-triangle"]
 
@@ -85,9 +92,16 @@ def get_table_checksum(
         with conn.cursor() as cur:
             cur.execute(query)
             result = cur.fetchone()
-            return result[0] if result else None
+            if result and result[0] is not None:
+                return result[0]
+            cur.execute(f"SELECT COUNT(*) FROM {table}")
+            count = cur.fetchone()
+            if count and count[0] == 0:
+                return "EMPTY"
+            return None
     except psycopg2.Error as exc:
         print(f"    [!] Checksum error on {conn_params['host']}/{table}: {exc}")
+        conn.rollback()
         return None
     finally:
         conn.close()
@@ -99,41 +113,62 @@ def check_subscription_health(
     user: str,
     password: str,
 ) -> dict[str, dict[str, Any]]:
-    """Check logical replication subscription health on each node."""
+    """Check replication subscription health on each node.
+
+    Topologi mm-* memakai pglogical (active-active): subscription pglogical TIDAK
+    muncul di pg_stat_subscription. Jadi kita pakai pglogical.show_subscription_status()
+    bila extension pglogical ada, dan fall back ke katalog native (kompatibel lama).
+    Bentuk return tetap sama agar pemanggil tidak berubah:
+    {node: {total, active, inactive, errors, details}}.
+    """
     health: dict[str, dict[str, Any]] = {}
     for node in nodes:
         params = get_connection_params(node, dbname, user, password)
         try:
             conn = psycopg2.connect(**params)
             with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT s.subname,
-                           s.pid,
-                           CASE WHEN s.pid IS NOT NULL THEN 'active' ELSE 'inactive' END AS status,
-                           s.received_lsn,
-                           s.latest_end_lsn,
-                           COALESCE(st.apply_error_count, 0) AS apply_error_count,
-                           COALESCE(st.sync_error_count, 0) AS sync_error_count
-                    FROM pg_stat_subscription s
-                    LEFT JOIN pg_stat_subscription_stats st ON s.subname = st.subname
-                    WHERE s.subname LIKE 'sub_%'
-                    ORDER BY s.subname;
-                """)
-                rows = cur.fetchall()
-                active = sum(1 for r in rows if r[2] == 'active')
-                total = len(rows)
-                errors = []
-                for r in rows:
-                    apply_err = r[5] if len(r) > 5 else 0
-                    sync_err = r[6] if len(r) > 6 else 0
-                    if apply_err > 0 or sync_err > 0:
-                        errors.append(f"{r[0]}: apply_errors={apply_err}, sync_errors={sync_err}")
+                cur.execute("SELECT 1 FROM pg_extension WHERE extname = 'pglogical';")
+                has_pglogical = cur.fetchone() is not None
+
+                if has_pglogical:
+                    cur.execute(
+                        "SELECT subscription_name, status, provider_node "
+                        "FROM pglogical.show_subscription_status(NULL) "
+                        "ORDER BY subscription_name;"
+                    )
+                    rows = cur.fetchall()
+                    active = sum(1 for r in rows if r[1] == 'replicating')
+                    total = len(rows)
+                    errors = [
+                        f"{r[0]}: status={r[1]} (provider={r[2]})"
+                        for r in rows if r[1] != 'replicating'
+                    ]
+                else:
+                    cur.execute("""
+                        SELECT s.subname,
+                               CASE WHEN s.pid IS NOT NULL THEN 'active' ELSE 'inactive' END AS status,
+                               COALESCE(st.apply_error_count, 0) AS apply_error_count,
+                               COALESCE(st.sync_error_count, 0) AS sync_error_count
+                        FROM pg_stat_subscription s
+                        LEFT JOIN pg_stat_subscription_stats st ON s.subname = st.subname
+                        WHERE s.subname LIKE 'sub_%'
+                        ORDER BY s.subname;
+                    """)
+                    rows = cur.fetchall()
+                    active = sum(1 for r in rows if r[1] == 'active')
+                    total = len(rows)
+                    errors = [
+                        f"{r[0]}: apply_errors={r[2]}, sync_errors={r[3]}"
+                        for r in rows if (r[2] or 0) > 0 or (r[3] or 0) > 0
+                    ]
+
                 health[node] = {
                     "total": total,
                     "active": active,
                     "inactive": total - active,
                     "errors": errors,
                     "details": rows,
+                    "backend": "pglogical" if has_pglogical else "native",
                 }
             conn.close()
         except Exception as exc:
@@ -141,13 +176,13 @@ def check_subscription_health(
     return health
 
 
-def check_row_counts(
+def collect_row_counts(
     nodes: list[str],
     tables: list[str],
     dbname: str,
     user: str,
     password: str,
-) -> bool:
+) -> tuple[bool, dict[str, dict[str, int]]]:
     print("\n--- Row Count Comparison ---")
 
     reachable_nodes: list[str] = []
@@ -165,7 +200,7 @@ def check_row_counts(
 
     if len(reachable_nodes) < 2:
         print(f"\n  WARNING: Only {len(reachable_nodes)} node(s) reachable.")
-        return True
+        return True, all_counts
 
     consistent = True
     for table in sorted(tables):
@@ -177,22 +212,23 @@ def check_row_counts(
         counts_str = "  |  ".join(f"{node}={values[node]}" for node in nodes)
         print(f"  [{status}] {table}: {counts_str}")
 
-    return consistent
+    return consistent, all_counts
 
 
-def check_checksums(
+def collect_checksums(
     nodes: list[str],
     tables: list[str],
     dbname: str,
     user: str,
     password: str,
-) -> bool:
+) -> tuple[bool, dict[str, dict[str, str | None]]]:
     print("\n--- Checksum Comparison ---")
 
     order_columns: dict[str, str] = {
         "tce_tests_logs": "testlog_id",
     }
 
+    all_checksums: dict[str, dict[str, str | None]] = {}
     consistent = True
     for table in tables:
         order_col = order_columns.get(table, "1")
@@ -202,6 +238,7 @@ def check_checksums(
             params = get_connection_params(node, dbname, user, password)
             checksums[node] = get_table_checksum(params, table, order_col)
 
+        all_checksums[table] = checksums
         unique = set(v for v in checksums.values() if v is not None)
         status = "OK" if len(unique) <= 1 else "MISMATCH"
         if status == "MISMATCH":
@@ -212,7 +249,7 @@ def check_checksums(
         )
         print(f"  [{status}] {table}: {checksums_str}")
 
-    return consistent
+    return consistent, all_checksums
 
 
 def wait_for_mm_convergence(
@@ -285,9 +322,23 @@ def main() -> None:
         default=30,
         help="Max seconds to wait for MM convergence (default: 30)",
     )
+    parser.add_argument(
+        "--output-json",
+        type=str,
+        default="",
+        help="Save structured results to this JSON file path",
+    )
     args = parser.parse_args()
 
     is_mm = args.topology in MM_TOPOLOGIES
+    result_data: dict[str, Any] = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "topology": args.topology,
+        "database": args.db,
+        "tables": args.tables,
+        "nodes": args.nodes,
+        "is_mm": is_mm,
+    }
 
     print("=" * 56)
     print("  Post-Failover Data Consistency Verification")
@@ -302,6 +353,10 @@ def main() -> None:
         sub_health = check_subscription_health(
             args.nodes, args.db, args.user, args.password,
         )
+        result_data["subscription_health"] = {
+            node: {k: v for k, v in info.items() if k != "details"}
+            for node, info in sub_health.items()
+        }
         subs_ok = True
         for node, info in sub_health.items():
             if "error" in info:
@@ -322,11 +377,29 @@ def main() -> None:
             args.nodes, args.tables, args.db, args.user, args.password,
             max_wait=args.lag_tolerance,
         )
+        result_data["converged"] = converged
         if not converged:
             print("  Proceeding with row count check despite incomplete convergence...")
 
-    rows_ok = check_row_counts(args.nodes, args.tables, args.db, args.user, args.password)
-    checksums_ok = check_checksums(args.nodes, args.tables, args.db, args.user, args.password)
+    rows_ok, row_counts = collect_row_counts(
+        args.nodes, args.tables, args.db, args.user, args.password,
+    )
+    checksums_ok, checksums = collect_checksums(
+        args.nodes, args.tables, args.db, args.user, args.password,
+    )
+
+    result_data["row_counts"] = row_counts
+    result_data["checksums"] = checksums
+    result_data["rows_consistent"] = rows_ok
+    result_data["checksums_consistent"] = checksums_ok
+    result_data["consistent"] = rows_ok and checksums_ok
+
+    if args.output_json:
+        output_path = args.output_json
+        os.makedirs(os.path.dirname(output_path) if os.path.dirname(output_path) else ".", exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(result_data, f, indent=2, default=str)
+        print(f"\n  Results saved to: {output_path}")
 
     print("\n" + "=" * 56)
     if rows_ok and checksums_ok:

@@ -110,7 +110,7 @@ class TestSeeder(BaseSeeder):
 
         # --- Subject sets per test (one per difficulty level) ---
         # TCExam filters by exact difficulty — there is no "all" wildcard.
-        # Create 3 rows per test: difficulty 2, 3, 4 (~13 questions each ≈ 40 total).
+        # Create 3 rows per test: difficulty 2, 3, 4 (10 questions each = 30 total).
         subset_ids: list[int] = []
         for test_id in test_ids:
             for difficulty in (2, 3, 4):
@@ -122,7 +122,7 @@ class TestSeeder(BaseSeeder):
                     ) VALUES (%s, %s, %s, %s, %s)
                     RETURNING tsubset_id
                     """,
-                    (test_id, 1, difficulty, 14, 4),
+                    (test_id, 1, difficulty, 10, 4),
                 )
                 row = self.cursor.fetchone()
                 if row:

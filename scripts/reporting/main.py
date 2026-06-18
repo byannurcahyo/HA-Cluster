@@ -33,6 +33,7 @@ from scripts.reporting.config import (
 from scripts.reporting.collectors.prometheus_collector import PrometheusCollector
 from scripts.reporting.collectors.k6_collector import K6Collector
 from scripts.reporting.collectors.failover_log_collector import FailoverLogCollector
+from scripts.reporting.collectors.consistency_collector import ConsistencyCollector
 from scripts.reporting.analyzers.rto_analyzer import RTOAnalyzer
 from scripts.reporting.analyzers.rpo_analyzer import RPOAnalyzer
 from scripts.reporting.analyzers.replication_lag_analyzer import ReplicationLagAnalyzer
@@ -67,7 +68,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--scenario",
-        choices=["baseline", "stress", "failover", "failover-smoke"],
+        choices=["baseline", "stress", "failover"],
         default="failover",
         help="Test scenario (default: failover).",
     )
@@ -129,9 +130,11 @@ def collect(
     try:
         prom = PrometheusCollector(prometheus_url)
         collected["replication_lag"] = prom.get_replication_lag(start, end)
+        collected["wal_lag"] = prom.get_wal_lag(start, end)
+        collected["replay_lag"] = prom.get_replay_lag(start, end)
         collected["node_metrics"] = prom.get_node_metrics(start, end)
         collected["patroni_metrics"] = prom.get_patroni_metrics(start, end)
-        print("  [+] Prometheus metrics collected")
+        print("  [+] Prometheus metrics collected (replication_lag + wal_lag + replay_lag)")
     except Exception as exc:
         print(f"  [!] Prometheus collection failed: {exc}")
         print("  [!] Continuing without Prometheus metrics...")
@@ -152,6 +155,15 @@ def collect(
     else:
         print(f"  [!] Failover log not found for topology={topology}")
 
+    if scenario == "failover":
+        consistency = ConsistencyCollector()
+        consistency_data = consistency.collect(topology, scenario)
+        if consistency_data.get("pre_snapshot") or consistency_data.get("post_snapshot"):
+            collected["consistency"] = consistency_data
+            print(f"  [+] Consistency snapshots loaded (pre={consistency_data['pre_file'] is not None}, post={consistency_data['post_file'] is not None})")
+        else:
+            print(f"  [!] No consistency snapshots found for topology={topology}")
+
     return collected
 
 
@@ -169,6 +181,49 @@ def analyze(topology: str, collected: dict[str, Any]) -> dict[str, Any]:
         lag_analyzer = ReplicationLagAnalyzer()
         results["replication_lag"] = lag_analyzer.analyze(collected["replication_lag"])
         print(f"  [+] Replication lag median: {results['replication_lag'].get('median')}s")
+
+    if "wal_lag" in collected and not collected["wal_lag"].empty:
+        wal_df = collected["wal_lag"]
+        non_zero = wal_df[wal_df["value"] > 0]
+        if not non_zero.empty:
+            import numpy as np
+            vals = non_zero["value"].values
+            results["wal_lag"] = {
+                "median_bytes": float(np.median(vals)),
+                "p95_bytes": float(np.percentile(vals, 95)),
+                "p99_bytes": float(np.percentile(vals, 99)),
+                "max_bytes": float(np.max(vals)),
+                "mean_bytes": float(np.mean(vals)),
+                "samples": int(len(vals)),
+            }
+            print(f"  [+] WAL lag max: {results['wal_lag']['max_bytes']:.0f} bytes")
+
+    if "replay_lag" in collected and not collected["replay_lag"].empty:
+        replay_df = collected["replay_lag"]
+        non_zero = replay_df[replay_df["value"] > 0]
+        if not non_zero.empty:
+            import numpy as np
+            vals_sec = non_zero["value"].values
+            vals_ms = vals_sec * 1000
+            results["replication_lag_ms"] = {
+                "max_ms": float(np.max(vals_ms)),
+                "avg_ms": float(np.mean(vals_ms)),
+                "median_ms": float(np.median(vals_ms)),
+                "p95_ms": float(np.percentile(vals_ms, 95)),
+                "p99_ms": float(np.percentile(vals_ms, 99)),
+                "samples": int(len(vals_ms)),
+            }
+            print(f"  [+] Replay lag max: {results['replication_lag_ms']['max_ms']:.1f}ms, avg: {results['replication_lag_ms']['avg_ms']:.1f}ms")
+        else:
+            results["replication_lag_ms"] = {
+                "max_ms": 0.0,
+                "avg_ms": 0.0,
+                "median_ms": 0.0,
+                "p95_ms": 0.0,
+                "p99_ms": 0.0,
+                "samples": 0,
+            }
+            print("  [+] Replay lag: 0ms (no lag detected)")
 
     if "k6_data" in collected:
         tp_analyzer = ThroughputAnalyzer()
@@ -197,6 +252,27 @@ def analyze(topology: str, collected: dict[str, Any]) -> dict[str, Any]:
         if custom_metrics:
             results["custom_metrics"] = custom_metrics
             print(f"  [+] Custom metrics: {list(custom_metrics.keys())}")
+
+    if "consistency" in collected:
+        consistency_data = collected["consistency"]
+
+        if consistency_data.get("rpo", {}).get("available"):
+            results["rpo"] = consistency_data["rpo"]
+            print(f"  [+] RPO: {results['rpo']['rpo_rows']} rows lost")
+
+        post_snapshot = consistency_data.get("post_snapshot", {})
+        if post_snapshot:
+            results["consistency"] = {
+                "rows_consistent": post_snapshot.get("rows_consistent", None),
+                "checksums_consistent": post_snapshot.get("checksums_consistent", None),
+                "consistent": post_snapshot.get("consistent", None),
+                "row_counts": post_snapshot.get("row_counts", {}),
+                "checksums": post_snapshot.get("checksums", {}),
+            }
+            if post_snapshot.get("is_mm"):
+                results["consistency"]["subscription_health"] = post_snapshot.get("subscription_health", {})
+                results["consistency"]["converged"] = post_snapshot.get("converged", None)
+            print(f"  [+] Consistency: rows={post_snapshot.get('rows_consistent')}, checksums={post_snapshot.get('checksums_consistent')}")
 
     return results
 

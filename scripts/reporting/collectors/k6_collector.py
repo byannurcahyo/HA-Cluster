@@ -25,7 +25,11 @@ class K6Collector:
             Path to the latest JSON file, or None if not found.
         """
         pattern = f"{topology}_*.json"
-        files = sorted(self.results_dir.glob(pattern), key=lambda p: p.stat().st_mtime)
+        files = sorted(
+            [f for f in self.results_dir.glob(pattern)
+             if '_consistency_' not in f.name],
+            key=lambda p: p.stat().st_mtime,
+        )
         return files[-1] if files else None
 
     def parse_json_output(self, filepath: str) -> pd.DataFrame:
@@ -60,7 +64,11 @@ class K6Collector:
 
                 metric_name = obj.get("metric", "")
                 obj_type = obj.get("type", "")
+                if obj_type == "Metric":
+                    continue
                 data = obj.get("data", {})
+                if not isinstance(data, dict):
+                    continue
                 value = data.get("value")
 
                 if value is None:

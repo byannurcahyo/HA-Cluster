@@ -2,29 +2,25 @@
 # =============================================================================
 # Main Deployment Playbook — Deploy Full HA Cluster
 # =============================================================================
-# Playbook ini deploy seluruh infrastruktur High Availability PostgreSQL cluster
-# dengan TCExam application dan monitoring stack.
+# This playbook deploys the full High Availability PostgreSQL cluster
+# infrastructure with the TCExam application and monitoring stack.
 #
 # Usage:
 #   ansible-playbook playbooks/deploy.yml -e "topology=mm-triangle" --vault-password-file .vault-password
 #
-# Catatan Pembelajaran:
-# Awalnya saya pisahkan jadi banyak playbook terpisah (deploy_db.yml, deploy_app.yml,
-# deploy_monitoring.yml, dll) karena mengikuti best practice "separation of concerns".
-# Tapi untuk skripsi, lebih mudah dipahami kalau semua deployment steps ada dalam
-# satu playbook yang bisa di-run dari atas ke bawah. Tinggal skip dengan tags kalau
-# mau deploy sebagian saja.
+# Single end-to-end playbook (deploy_db/deploy_app/deploy_monitoring consolidated
+# here for clarity). Use --tags to deploy a subset.
 # =============================================================================
 
 # =============================================================================
 # STEP 1: Validate Topology Parameter
 # =============================================================================
-- name: Validate topology variable
+- name: "Validate topology variable"
   hosts: localhost
   connection: local
   gather_facts: false
   tasks:
-    - name: Ensure topology is valid
+    - name: "Ensure topology is valid"
       ansible.builtin.assert:
         that:
           - topology is defined
@@ -38,25 +34,25 @@
 # =============================================================================
 # STEP 2: Base System Setup (All Nodes)
 # =============================================================================
-- name: Base system setup on all hosts
+- name: "Base system setup on all hosts"
   hosts: all
   become: true
   vars_files:
     - ../vault/secrets.yml
   roles:
-    - common  # Setup timezone, NTP, sysctl, firewall, /etc/hosts
+    - common  # Set up timezone, NTP, sysctl, firewall, /etc/hosts
   tags: [common, base]
 
 # =============================================================================
 # STEP 3: Database Cluster Deployment (DB Nodes)
 # =============================================================================
-# Install etcd + PostgreSQL + Patroni pada semua database nodes.
-# Patroni akan bootstrap cluster secara otomatis, node1 jadi leader pertama.
-- name: Deploy database cluster on DB nodes
+# Install etcd + PostgreSQL + Patroni on all database nodes.
+# Patroni bootstraps the cluster automatically; node1 becomes the first leader.
+- name: "Deploy database cluster on DB nodes"
   hosts: db_nodes
   become: true
-  serial: 1  # Install satu per satu, node1 dulu (untuk bootstrap cluster)
-  order: sorted  # Urutkan alphabetically (node1 -> node2 -> node3)
+  serial: 1  # Install one at a time, node1 first (for cluster bootstrap)
+  order: sorted  # Sort alphabetically (node1 -> node2 -> node3)
   vars_files:
     - ../vault/secrets.yml
   roles:
@@ -66,13 +62,13 @@
 # =============================================================================
 # STEP 4: Create Application Database (before replication setup)
 # =============================================================================
-- name: Create tcexam database on all DB nodes (for MM topologies)
+- name: "Create tcexam database on all DB nodes (for MM topologies)"
   hosts: db_nodes
   become: true
   vars_files:
     - ../vault/secrets.yml
   tasks:
-    - name: Create tcexam database
+    - name: "Create tcexam database"
       ansible.builtin.shell: |
         psql -U {{ postgresql_superuser }} -d postgres --set ON_ERROR_STOP=1 -c "CREATE DATABASE {{ tcexam_db_name }};"
       become: true
@@ -80,7 +76,7 @@
       register: create_db_result
       failed_when: false
       changed_when: "'CREATE DATABASE' in create_db_result.stdout"
-    - name: Notify database creation
+    - name: "Notify database creation"
       ansible.builtin.debug:
         msg: "tcexam database ensured on {{ inventory_hostname }}"
   tags: [database, db, replication]
@@ -88,10 +84,10 @@
 # =============================================================================
 # STEP 5: Replication Configuration (DB Nodes)
 # =============================================================================
-# Setelah Patroni cluster terbentuk, setup replication sesuai topology:
+# After the Patroni cluster is formed, set up replication per topology:
 # - ms-ring / ms-triangle: Streaming replication (binary replication)
 # - mm-ring / mm-triangle: Logical replication (row-based replication)
-- name: Configure streaming replication (Master-Slave topologies)
+- name: "Configure streaming replication (Master-Slave topologies)"
   hosts: db_nodes
   become: true
   vars_files:
@@ -101,22 +97,22 @@
       when: topology in ['ms-ring', 'ms-triangle']
   tags: [replication, streaming]
 
-- name: Configure logical replication (Multi-Master topologies)
+- name: "Configure pglogical multi-master replication (Multi-Master topologies)"
   hosts: db_nodes
   become: true
   vars_files:
     - ../vault/secrets.yml
   roles:
-    - role: logical_replication
+    - role: pglogical_replication
       when: topology in ['mm-ring', 'mm-triangle']
-  tags: [replication, logical]
+  tags: [replication, logical, pglogical]
 
 # =============================================================================
 # STEP 5: Load Balancer & Exporters Deployment (Core Node + DB Nodes)
 # =============================================================================
-# Install HAProxy di core node untuk load balancing.
-# Install exporters (node_exporter, postgres_exporter, haproxy_exporter) di semua node.
-- name: Deploy load balancer and exporters
+# Install HAProxy on the core node for load balancing.
+# Install exporters (node_exporter, postgres_exporter, haproxy_exporter) on all nodes.
+- name: "Deploy load balancer and exporters"
   hosts: core,db_nodes
   become: true
   vars_files:
@@ -128,9 +124,9 @@
 # =============================================================================
 # STEP 5.5: PgBouncer Connection Pooler (Core Node)
 # =============================================================================
-# Install PgBouncer di core node untuk connection pooling dan R/W splitting.
-# PgBouncer duduk antara PHP-FPM dan HAProxy.
-- name: Deploy PgBouncer connection pooler
+# Install PgBouncer on the core node for connection pooling and R/W splitting.
+# PgBouncer sits between PHP-FPM and HAProxy.
+- name: "Deploy PgBouncer connection pooler"
   hosts: core
   become: true
   vars_files:
@@ -142,9 +138,9 @@
 # =============================================================================
 # STEP 6: TCExam Application Deployment (Core Node)
 # =============================================================================
-# Install TCExam (PHP web application) di core node.
-# TCExam akan connect ke HAProxy (localhost:5000/5001).
-- name: Deploy TCExam application on core node
+# Install TCExam (PHP web application) on the core node.
+# TCExam connects to HAProxy (localhost:5000/5001).
+- name: "Deploy TCExam application on core node"
   hosts: core
   become: true
   vars_files:
@@ -156,9 +152,9 @@
 # =============================================================================
 # STEP 7: Monitoring Stack Deployment (Monitoring Node)
 # =============================================================================
-# Install Prometheus + Grafana + Pushgateway + Nginx di monitoring VM.
-# Monitoring VM adalah dedicated server terpisah dari cluster (untuk isolasi).
-- name: Deploy monitoring stack on monitoring node
+# Install Prometheus + Grafana + Pushgateway + Nginx on the monitoring VM.
+# The monitoring VM is a dedicated server separate from the cluster (for isolation).
+- name: "Deploy monitoring stack on monitoring node"
   hosts: monitoring
   become: true
   vars_files:
@@ -170,8 +166,8 @@
 # =============================================================================
 # STEP 8: Verification
 # =============================================================================
-# Verify semua service running dengan benar.
-- name: Verify deployment
+# Verify all services are running correctly.
+- name: "Verify deployment"
   hosts: all
   become: true
   vars_files:

@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+"""DEPRECATED — one-off migration patch.
+
+Retained for audit trail; not run in the current deploy pipeline.
+"""
 import sys
 
 path = '/var/www/tcexam/shared/code/tce_functions_test.php'

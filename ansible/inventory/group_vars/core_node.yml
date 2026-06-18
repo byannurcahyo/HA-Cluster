@@ -4,9 +4,7 @@
 # =============================================================================
 
 # --- HAProxy ---
-# maxconn: Total concurrent connections HAProxy can handle
-# server_maxconn: Per-backend server connection limit
-# For 2000 VUs stress test: 2000 / 3 nodes ≈ 667 per node, set 500 for safety
+# server_maxconn = 500 per backend (2000 VUs / 3 nodes ≈ 667; 500 leaves headroom).
 haproxy_maxconn: 4096
 haproxy_server_maxconn: 500
 haproxy_connect_timeout: 5000
@@ -18,18 +16,13 @@ haproxy_check_fall: 3
 haproxy_check_rise: 2
 
 # --- PgBouncer ---
-# Connection pooler sitting between PHP-FPM and HAProxy
-# Reduces PostgreSQL connection overhead and enables R/W splitting
-#
-# Pool sizing for stress test (2000 VUs, 3 DB nodes):
-# - max_client_conn=2000: match peak VU count
-# - default_pool_size=250: 83 per node × 3 nodes, matches PHP-FPM max_children
-# - min_pool_size=50: keep warm connections ready
-# - reserve_pool_size=100: burst capacity when pool exhausted
-#
-# Pool mode: session for MM (connection persists per PHP session to prevent
-# round-robin hop between nodes which breaks read-after-write consistency),
-# transaction for MS (safe because streaming replication lag is near-zero).
+# Pooler between PHP-FPM and HAProxy. Sizing for 2000 VUs / 3 nodes:
+# max_client_conn=2000 (peak VUs), default_pool_size=250 (~83/node × 3, matches
+# PHP-FPM max_children), min=50 warm, reserve=100 burst.
+# Pool mode: session for MM, transaction for MS (overrides role default). Session
+# mode does NOT give per-user affinity — PgBouncer is a single source IP to HAProxy,
+# so roundrobin still spreads writes; real MM write distribution is governed by HAProxy.
+# Rationale: docs/adr/0002-pgbouncer-mm-session-pool.md, docs/adr/0003-haproxy-mm-roundrobin-no-stick.md.
 pgbouncer_listen_addr: "127.0.0.1"
 pgbouncer_listen_port: 6432
 pgbouncer_pool_mode: "{{ 'session' if topology in ['mm-ring', 'mm-triangle'] else 'transaction' }}"
@@ -57,12 +50,11 @@ grafana_provisioning_dir: "/etc/grafana/provisioning"
 tcexam_server_name: "core.{{ domain }}"
 
 # --- Read/Write Splitting Policy ---
-# MS topologies: R/W splitting is safe (streaming replication lag ~ms)
-# MM topologies: R/W splitting is DISABLED because logical replication
-#   has non-deterministic propagation delay. A SELECT on tce_sessions
-#   or tce_tests_logs routed to another node may miss data just written
-#   on the writer node. All queries go to the write backend (port 5000)
-#   for MM topologies to guarantee read-after-write consistency.
+# MS: R/W splitting is safe (streaming replication lag is sub-ms).
+# MM: R/W splitting is disabled. pglogical is async, so a SELECT on a replicated
+# application table (e.g. tce_sessions, tce_tests_logs) routed to another node can
+# miss just-written data; all MM queries go to the write backend (port 5000).
+# Rationale: docs/adr/0007-rw-splitting-disabled-mm.md, docs/adr/0006-mm-read-after-write-mitigation.md.
 tcexam_enable_rw_splitting: "{{ false if topology in ['mm-ring', 'mm-triangle'] else true }}"
 
 # --- Firewall ports for core node ---

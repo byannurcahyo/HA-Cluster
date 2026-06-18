@@ -12,8 +12,8 @@ class UserSeeder(BaseSeeder):
     def seed(self) -> None:
         """Truncate and re-seed the users table.
 
-        Generates 1000 students and 5 admins, then batch-inserts them
-        into ``tce_users``.
+        Generates 2200 students and 5 admins (2205 total), then
+        batch-inserts them into ``tce_users``.
         """
         print("  [*] Seeding users...")
         self.truncate("tce_users")

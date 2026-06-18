@@ -108,6 +108,53 @@ class PrometheusCollector:
             end=end,
         )
 
+    def get_wal_lag(
+        self,
+        start: datetime,
+        end: datetime,
+    ) -> pd.DataFrame:
+        """Return WAL replication lag in bytes time series.
+
+        This metric works for both MS (streaming) and MM (logical)
+        topologies, unlike pg_replication_lag_seconds which returns 0
+        for MM primaries.
+
+        Args:
+            start: Start of the time window.
+            end:   End of the time window.
+
+        Returns:
+            DataFrame with WAL lag bytes per instance/application.
+        """
+        return self.query_range(
+            query="pg_stat_replication_pg_wal_lsn_diff",
+            start=start,
+            end=end,
+        )
+
+    def get_replay_lag(
+        self,
+        start: datetime,
+        end: datetime,
+    ) -> pd.DataFrame:
+        """Return time-based replication lag in seconds from pg_stat_replication.
+
+        This metric exposes replay_lag, write_lag, flush_lag from the
+        primary's perspective. Works for both MS and MM topologies.
+
+        Args:
+            start: Start of the time window.
+            end:   End of the time window.
+
+        Returns:
+            DataFrame with lag seconds per application_name.
+        """
+        return self.query_range(
+            query="pg_replication_time_lag_replay_lag_seconds",
+            start=start,
+            end=end,
+        )
+
     def get_node_metrics(
         self,
         start: datetime,

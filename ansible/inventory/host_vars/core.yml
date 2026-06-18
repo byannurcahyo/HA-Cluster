@@ -1,10 +1,9 @@
 ---
 # =============================================================================
-# Core Host Variables (152.42.204.161 - 4 core, 8GB RAM)
+# Core Host Variables (4 vCPU / 8GB RAM)
 # =============================================================================
-# Optimized for larger spec compared to previous core (2 core, 4GB RAM)
-# NOTE: Replace vault-encrypted values with actual encrypted strings using:
-#   ansible-vault encrypt_string --vault-password-file .vault-password 'PASSWORD' --name 'var_name'
+# Tuned for the larger core spec. Secrets are vault-encrypted; rotate via:
+#   ansible-vault encrypt_string --vault-password-file .vault-password 'SECRET' --name 'var_name'
 
 ansible_user: root
 ansible_become_password: !vault |
@@ -16,24 +15,12 @@ ansible_become_password: !vault |
   6561
 ansible_ssh_private_key_file: ~/.ssh/id_ed25519
 
-# ── TCExam Tuning for 4 Core / 8GB RAM ──
-# UPDATED for Better Load Test Performance
-# 
-# Issue found: At 1000 VUs, timeouts occur due to:
-# 1. PgBouncer pool too small (75 connections, need 150+)
-# 2. PHP-FPM workers insufficient for sustained high concurrency
-# 3. Database query queue builds up
-#
-# Optimization Strategy:
-# - PHP-FPM max_children: 150 (150 × 40MB = 6GB, leaves 2GB headroom for OS/Redis/Nginx/PgBouncer/HAProxy)
-# - Change from dynamic to static PM (avoid spawn/kill overhead)
-# - Keep all workers alive during load test (faster response)
-# - Memory est: 150 workers @ 35-40MB = 5.25-6GB (safe with 8GB RAM, ~2GB headroom)
-#
-# Reduced from 200 to 150: 200 workers consumed 7-8GB (zero headroom, OOM risk)
-# 150 workers handle 750-1500 QPS (sufficient for 2000 VU stress test with queuing)
+# --- TCExam (PHP-FPM) tuning ---
+# 200 static workers @ ~24MB RSS ~= 4.8GB, leaving headroom on 8GB. Static PM
+# avoids spawn/kill churn under sustained load. Measured ceiling ~135 TPS; above
+# ~500 VUs, throughput plateaus and latency dominates.
 tcexam_fpm_pm: "static"
-tcexam_fpm_max_children: 150
+tcexam_fpm_max_children: 200
 tcexam_fpm_max_requests: 10000
 tcexam_fpm_listen_backlog: 4096
 
@@ -46,16 +33,14 @@ tcexam_php_opcache_memory: 256
 tcexam_php_opcache_max_files: 10000
 tcexam_php_opcache_validate_timestamps: 0
 
-# Nginx worker connections for 4 cores
+# Nginx worker connections sized for 4 vCPU
 tcexam_nginx_worker_connections: 4096
 tcexam_nginx_keepalive_timeout: "65"
 tcexam_nginx_worker_rlimit_nofile: 8192
 
-# ── PgBouncer Tuning for 4 Core / 8GB RAM ──
-# Session mode for MM topologies: each PHP-FPM worker holds a persistent connection.
-# 150 workers × 1 connection = 150 persistent connections needed.
-# Transaction mode for MS topologies: connection returned after each transaction.
-# Override pool mode based on topology in group_vars/core_node.yml
+# --- PgBouncer tuning ---
+# Pool sized for MM session mode (each PHP-FPM worker holds one backend
+# connection). Pool mode itself is selected per topology in group_vars/core_node.yml.
 pgbouncer_max_client_conn: 1000
 pgbouncer_default_pool_size: 250
 pgbouncer_min_pool_size: 50
@@ -63,10 +48,8 @@ pgbouncer_reserve_pool_size: 50
 pgbouncer_reserve_pool_timeout: 2
 pgbouncer_query_wait_timeout: 120
 
-# ── HAProxy Tuning for 4 Core / 8GB RAM ──
-# Increase connection limits to handle higher throughput on new spec
-# Previous: maxconn 4096, server_maxconn 400
-# New: maxconn 8192, server_maxconn 600 (1.5x increase to utilize 4 cores better)
+# --- HAProxy tuning ---
+# Connection limits raised to utilize the 4 vCPU headroom under load.
 haproxy_maxconn: 8192
 haproxy_server_maxconn: 600
 haproxy_connect_timeout: 5000

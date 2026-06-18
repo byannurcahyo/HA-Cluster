@@ -1,9 +1,10 @@
 """Configuration for the HA-Cluster reporting and analysis module."""
 
+import os
 from pathlib import Path
 
-# Prometheus endpoint
-PROMETHEUS_URL: str = "http://monitoring.byannurcahyo.my.id:9090"
+# Prometheus endpoint (behind Nginx reverse proxy)
+PROMETHEUS_URL: str = "http://monitoring.byannurcahyo.my.id/prometheus"
 
 # Topology names used across the benchmarking suite
 TOPOLOGY_NAMES: list[str] = [
@@ -27,3 +28,19 @@ NODES: list[str] = ["node1", "node2", "node3"]
 DOMAIN: str = "byannurcahyo.my.id"
 PATRONI_PORT: int = 8008
 PG_PORT: int = 5432
+
+# Database connection defaults
+PG_USER: str = "postgres"
+PG_DB: str = "tcexam"
+PG_PASSWORD: str = os.environ.get("PG_PASSWORD", "")
+
+# Tables for consistency verification (all test-related TCExam tables)
+CONSISTENCY_TABLES: list[str] = [
+    "tce_tests_logs",
+    "tce_tests_logs_answers",
+    "tce_tests_users",
+    "tce_sessions",
+]
+
+# VU levels for multi-level testing
+VU_LEVELS: list[int] = [100, 250, 500, 750, 1000]
