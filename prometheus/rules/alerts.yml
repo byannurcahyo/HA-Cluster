@@ -1,6 +1,15 @@
+# ============================================================================
+# Alert rules — kondisi yang memicu peringatan (severity: warning/critical).
+#
+# CATATAN DEPLOY: file ini ada di top-level prometheus/rules/ sebagai REFERENSI.
+# Role monitoring_stack menyalin alert rules via with_fileglob "rules/*.yml"
+# yang resolve ke direktori files/rules/ DI DALAM role (saat ini kosong), bukan
+# ke top-level prometheus/rules/ ini — jadi file ini TIDAK otomatis ter-deploy.
+# ============================================================================
 groups:
   - name: postgresql_alerts
     rules:
+      # PostgreSQL down: target postgres_exporter tak terjangkau >1m (critical).
       - alert: PostgreSQLDown
         expr: up{job="postgres_exporter"} == 0
         for: 1m
@@ -10,6 +19,7 @@ groups:
           summary: "PostgreSQL exporter down on {{ $labels.instance }}"
           description: "postgres_exporter target {{ $labels.instance }} has been down for more than 1 minute."
 
+      # Replication lag tinggi: lag streaming/logical >5s selama >2m (warning).
       - alert: HighReplicationLag
         expr: pg_replication_lag_seconds > 5
         for: 2m
@@ -19,6 +29,7 @@ groups:
           summary: "High replication lag on {{ $labels.instance }}"
           description: "Replication lag on {{ $labels.instance }} is {{ $value }}s (threshold: 5s) for more than 2 minutes."
 
+      # Patroni leader berubah: indikasi failover/switchover dalam 5m terakhir (warning).
       - alert: PatroniLeaderChanged
         expr: changes(patroni_primary[5m]) > 0
         labels:
@@ -29,6 +40,7 @@ groups:
 
   - name: infrastructure_alerts
     rules:
+      # Node down: target node_exporter (host) tak terjangkau >1m (critical).
       - alert: NodeExporterDown
         expr: up{job="node_exporter"} == 0
         for: 1m
@@ -38,6 +50,7 @@ groups:
           summary: "Node exporter down on {{ $labels.instance }}"
           description: "node_exporter target {{ $labels.instance }} has been unreachable for more than 1 minute."
 
+      # HAProxy backend down: backend pool (mis. PostgreSQL) mati >1m (critical).
       - alert: HAProxyBackendDown
         expr: haproxy_backend_up == 0
         for: 1m
@@ -47,6 +60,7 @@ groups:
           summary: "HAProxy backend down: {{ $labels.backend }}"
           description: "HAProxy backend {{ $labels.backend }} on {{ $labels.instance }} is down."
 
+      # Error rate tinggi: rasio respons HTTP 5xx >5% selama >2m (warning).
       - alert: HighErrorRate
         expr: >
           sum(rate(haproxy_frontend_http_responses_total{code=~"5.."}[5m]))
@@ -60,6 +74,7 @@ groups:
           summary: "High HTTP error rate"
           description: "HTTP 5xx error rate is above 5% for more than 2 minutes (current: {{ $value | humanizePercentage }})."
 
+      # CPU usage tinggi: utilisasi CPU host >90% selama >5m (warning).
       - alert: HighCPUUsage
         expr: >
           100 - (avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 90
@@ -70,6 +85,7 @@ groups:
           summary: "High CPU usage on {{ $labels.instance }}"
           description: "CPU usage on {{ $labels.instance }} has been above 90% for more than 5 minutes (current: {{ $value }}%)."
 
+      # Disk menipis: free space filesystem (non-tmpfs/fuse) <10% selama >5m (critical).
       - alert: DiskSpaceRunningLow
         expr: >
           (node_filesystem_avail_bytes{fstype!~"tmpfs|fuse.*"} / node_filesystem_size_bytes{fstype!~"tmpfs|fuse.*"}) * 100 < 10

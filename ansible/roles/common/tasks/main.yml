@@ -3,12 +3,12 @@
 # Role: common — Base system setup
 # =============================================================================
 
-- name: Set hostname
+- name: "Set hostname"
   ansible.builtin.hostname:
     name: "{{ inventory_hostname }}"
   tags: [setup]
 
-- name: Configure /etc/hosts with all cluster nodes
+- name: "Configure /etc/hosts with all cluster nodes"
   ansible.builtin.template:
     src: hosts.j2
     dest: /etc/hosts
@@ -17,24 +17,24 @@
     mode: "0644"
   tags: [setup]
 
-- name: Set timezone
+- name: "Set timezone"
   ansible.builtin.timezone:
     name: "{{ system_timezone }}"
   tags: [setup]
 
-- name: Update apt cache
+- name: "Update apt cache"
   ansible.builtin.apt:
     update_cache: true
     cache_valid_time: 3600
   tags: [setup]
 
-- name: Install base packages
+- name: "Install base packages"
   ansible.builtin.apt:
     name: "{{ common_packages }}"
     state: present
   tags: [setup]
 
-- name: Configure Chrony NTP
+- name: "Configure Chrony NTP"
   ansible.builtin.template:
     src: chrony.conf.j2
     dest: /etc/chrony/chrony.conf
@@ -44,14 +44,14 @@
   notify: Restart chrony
   tags: [config]
 
-- name: Ensure Chrony is enabled and running
+- name: "Ensure Chrony is enabled and running"
   ansible.builtin.systemd:
     name: chrony
     state: started
     enabled: true
   tags: [service]
 
-- name: Apply sysctl tuning parameters
+- name: "Apply sysctl tuning parameters"
   ansible.posix.sysctl:
     name: "{{ item.key }}"
     value: "{{ item.value }}"
@@ -61,7 +61,7 @@
   loop: "{{ sysctl_params | dict2items }}"
   tags: [config]
 
-- name: Apply DB node specific sysctl tuning
+- name: "Apply DB node specific sysctl tuning"
   ansible.posix.sysctl:
     name: "{{ item.key }}"
     value: "{{ item.value }}"
@@ -72,7 +72,7 @@
   when: inventory_hostname in groups['db_nodes']
   tags: [config]
 
-- name: Apply core node specific sysctl tuning
+- name: "Apply core node specific sysctl tuning"
   ansible.posix.sysctl:
     name: "{{ item.key }}"
     value: "{{ item.value }}"
@@ -83,19 +83,19 @@
   when: inventory_hostname in groups['core_node']
   tags: [config]
 
-- name: Configure UFW defaults — deny incoming
+- name: "Configure UFW defaults — deny incoming"
   community.general.ufw:
     direction: incoming
     policy: deny
   tags: [config]
 
-- name: Configure UFW defaults — allow outgoing
+- name: "Configure UFW defaults — allow outgoing"
   community.general.ufw:
     direction: outgoing
     policy: allow
   tags: [config]
 
-- name: Open firewall ports for DB nodes
+- name: "Open firewall ports for DB nodes"
   community.general.ufw:
     rule: allow
     port: "{{ item.port | string }}"
@@ -105,7 +105,7 @@
   when: inventory_hostname in groups['db_nodes']
   tags: [config]
 
-- name: Open firewall ports for core node
+- name: "Open firewall ports for core node"
   community.general.ufw:
     rule: allow
     port: "{{ item.port | string }}"
@@ -115,7 +115,7 @@
   when: inventory_hostname in groups['core_node']
   tags: [config]
 
-- name: Open firewall ports for monitoring node
+- name: "Open firewall ports for monitoring node"
   community.general.ufw:
     rule: allow
     port: "{{ item.port | string }}"
@@ -125,24 +125,24 @@
   when: inventory_hostname in groups['monitoring_node']
   tags: [config]
 
-- name: Enable UFW
+- name: "Enable UFW"
   community.general.ufw:
     state: enabled
   tags: [config]
 
-- name: Disable swap
+- name: "Disable swap"
   ansible.builtin.command: swapoff -a
   changed_when: false
   tags: [config]
 
-- name: Remove swap from fstab
+- name: "Remove swap from fstab"
   ansible.builtin.lineinfile:
     path: /etc/fstab
     regexp: '^\S+\s+\S+\s+swap\s+'
     state: absent
   tags: [config]
 
-- name: Set vm.swappiness in sysctl
+- name: "Set vm.swappiness in sysctl"
   ansible.posix.sysctl:
     name: vm.swappiness
     value: "1"
@@ -150,7 +150,7 @@
     reload: true
   tags: [config]
 
-- name: Disable Transparent Huge Pages (THP)
+- name: "Disable Transparent Huge Pages (THP)"
   ansible.builtin.shell: |
     echo never > /sys/kernel/mm/transparent_hugepage/enabled
     echo never > /sys/kernel/mm/transparent_hugepage/defrag
@@ -158,7 +158,7 @@
   when: ansible_os_family == "Debian"
   tags: [config]
 
-- name: Persist THP disable via rc.local
+- name: "Persist THP disable via rc.local"
   ansible.builtin.blockinfile:
     path: /etc/rc.local
     create: true
@@ -171,7 +171,7 @@
   when: ansible_os_family == "Debian"
   tags: [config]
 
-- name: Set file descriptor limits for postgres user
+- name: "Set file descriptor limits for postgres user"
   ansible.builtin.copy:
     dest: /etc/security/limits.d/postgres.conf
     content: |
@@ -185,7 +185,7 @@
   when: inventory_hostname in groups['db_nodes']
   tags: [config]
 
-- name: Set file descriptor limits for pgbouncer user
+- name: "Set file descriptor limits for pgbouncer user"
   ansible.builtin.copy:
     dest: /etc/security/limits.d/pgbouncer.conf
     content: |

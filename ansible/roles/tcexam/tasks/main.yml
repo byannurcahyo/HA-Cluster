@@ -2,12 +2,12 @@
 # ── Stop and disable Apache if present ────────────────────────────
 # Ensures clean switch from Apache to Nginx+PHP-FPM.
 
-- name: Check if Apache is installed
+- name: "Check if Apache is installed"
   ansible.builtin.stat:
     path: /usr/sbin/apache2
   register: apache_binary
 
-- name: Stop and disable Apache2 if present
+- name: "Stop and disable Apache2 if present"
   ansible.builtin.systemd:
     name: apache2
     state: stopped
@@ -20,26 +20,26 @@
 # cause of login serialization at 1000 VUs (file sessions hold an exclusive
 # lock for the full request duration; Redis sessions are non-blocking).
 
-- name: Install Redis server
+- name: "Install Redis server"
   ansible.builtin.apt:
     name: redis-server
     state: present
     update_cache: true
 
-- name: Ensure Redis is bound to localhost only
+- name: "Ensure Redis is bound to localhost only"
   ansible.builtin.lineinfile:
     path: /etc/redis/redis.conf
     regexp: '^bind '
     line: 'bind 127.0.0.1 -::1'
   notify: Restart redis
 
-- name: Enable and start Redis
+- name: "Enable and start Redis"
   ansible.builtin.systemd:
     name: redis-server
     state: started
     enabled: true
 
-- name: Disable Redis RDB persistence for load testing
+- name: "Disable Redis RDB persistence for load testing"
   ansible.builtin.lineinfile:
     path: /etc/redis/redis.conf
     regexp: '^save '
@@ -48,7 +48,7 @@
   when: tcexam_security_mode == 'none'
   tags: [config]
 
-- name: Set Redis save to empty (disable persistence)
+- name: "Set Redis save to empty (disable persistence)"
   ansible.builtin.lineinfile:
     path: /etc/redis/redis.conf
     line: 'save ""'
@@ -57,7 +57,7 @@
   when: tcexam_security_mode == 'none'
   tags: [config]
 
-- name: Set Redis maxmemory-policy to allkeys-lru
+- name: "Set Redis maxmemory-policy to allkeys-lru"
   ansible.builtin.lineinfile:
     path: /etc/redis/redis.conf
     regexp: '^#? maxmemory-policy'
@@ -66,7 +66,7 @@
   notify: Restart redis
   tags: [config]
 
-- name: Set Redis maxmemory to 512MB
+- name: "Set Redis maxmemory to 512MB"
   ansible.builtin.lineinfile:
     path: /etc/redis/redis.conf
     regexp: '^#? maxmemory '
@@ -77,26 +77,26 @@
 
 # ── Install Nginx + PHP-FPM ───────────────────────────────────────
 
-- name: Install Nginx
+- name: "Install Nginx"
   ansible.builtin.apt:
     name: nginx
     state: present
     update_cache: true
 
-- name: Install PHP {{ tcexam_php_version }} FPM and extensions
+- name: "Install PHP {{ tcexam_php_version }} FPM and extensions"
   ansible.builtin.apt:
     name: "{{ ['php' + tcexam_php_version + '-fpm'] + tcexam_php_extensions }}"
     state: present
     update_cache: true
 
-- name: Install git
+- name: "Install git"
   ansible.builtin.apt:
     name: git
     state: present
 
 # ── TCExam source ─────────────────────────────────────────────────
 
-- name: Ensure TCExam web root exists
+- name: "Ensure TCExam web root exists"
   ansible.builtin.file:
     path: "{{ tcexam_web_root }}"
     state: directory
@@ -104,7 +104,7 @@
     group: "{{ tcexam_web_group }}"
     mode: "0755"
 
-- name: Ensure TCExam repository is present
+- name: "Ensure TCExam repository is present"
   ansible.builtin.git:
     repo: "{{ tcexam_repo_url }}"
     dest: "{{ tcexam_web_root }}"
@@ -116,7 +116,7 @@
 
 # ── TCExam configuration ──────────────────────────────────────────
 
-- name: Check if TCExam runtime config directories exist
+- name: "Check if TCExam runtime config directories exist"
   ansible.builtin.stat:
     path: "{{ item.runtime_dir }}"
   loop:
@@ -125,14 +125,14 @@
     - { runtime_dir: "{{ tcexam_web_root }}/public/config", default_dir: "{{ tcexam_web_root }}/public/config.default" }
   register: tcexam_runtime_config_dirs
 
-- name: Initialize TCExam runtime config directories from defaults
+- name: "Initialize TCExam runtime config directories from defaults"
   ansible.builtin.command:
     cmd: "cp -a {{ item.item.default_dir }} {{ item.item.runtime_dir }}"
   loop: "{{ tcexam_runtime_config_dirs.results }}"
   when: not item.stat.exists
   changed_when: true
 
-- name: Template shared path config
+- name: "Template shared path config"
   ansible.builtin.template:
     src: tce_paths.php.j2
     dest: "{{ tcexam_web_root }}/shared/config/tce_paths.php"
@@ -140,13 +140,13 @@
     group: "{{ tcexam_web_group }}"
     mode: "0644"
 
-- name: Set TCExam secure-cookie mode for deployment scheme
+- name: "Set TCExam secure-cookie mode for deployment scheme"
   ansible.builtin.lineinfile:
     path: "{{ tcexam_web_root }}/shared/config/tce_config.php"
     regexp: '^define\(''K_COOKIE_SECURE'', '
     line: "define('K_COOKIE_SECURE', {{ 'true' if tcexam_url_scheme == 'https' else 'false' }});"
 
-- name: Set TCExam brute-force delay ratio
+- name: "Set TCExam brute-force delay ratio"
   ansible.builtin.lineinfile:
     path: "{{ tcexam_web_root }}/shared/config/tce_config.php"
     regexp: '^define\(''K_BRUTE_FORCE_DELAY_RATIO'', '
@@ -160,7 +160,7 @@
 # cascade (82% error rate in baseline). Lowering to cost=4 (~1ms)
 # enables full throughput without compromising test correctness.
 
-- name: Patch TCExam getPasswordHash to use bcrypt cost=4 for load testing
+- name: "Patch TCExam getPasswordHash to use bcrypt cost=4 for load testing"
   ansible.builtin.replace:
     path: "{{ tcexam_web_root }}/shared/code/tce_functions_session.php"
     regexp: "return password_hash\\(\\$password, PASSWORD_DEFAULT\\);"
@@ -178,42 +178,42 @@
 # Profiling showed these three together account for ~500ms of the
 # per-request latency at 100+ concurrent VUs.
 
-- name: Patch getNewSessionID to use random_bytes (skip bcrypt) in testing mode
+- name: "Patch getNewSessionID to use random_bytes (skip bcrypt) in testing mode"
   ansible.builtin.replace:
     path: "{{ tcexam_web_root }}/shared/code/tce_functions_session.php"
     regexp: "return md5\\(getPasswordHash\\(uniqid\\(microtime\\(\\) \\. getClientFingerprint\\(\\) \\. K_RANDOM_SECURITY \\. session_id\\(\\), true\\)\\)\\);"
     replace: "return bin2hex(random_bytes(16));"
   when: tcexam_security_mode == 'none'
 
-- name: Restore getNewSessionID bcrypt in strict mode
+- name: "Restore getNewSessionID bcrypt in strict mode"
   ansible.builtin.replace:
     path: "{{ tcexam_web_root }}/shared/code/tce_functions_session.php"
     regexp: "return bin2hex\\(random_bytes\\(16\\)\\);"
     replace: "return md5(getPasswordHash(uniqid(microtime() . getClientFingerprint() . K_RANDOM_SECURITY . session_id(), true)));"
   when: tcexam_security_mode != 'none'
 
-- name: Patch F_getCSRFTokenField to return empty string in testing mode
+- name: "Patch F_getCSRFTokenField to return empty string in testing mode"
   ansible.builtin.replace:
     path: "{{ tcexam_web_root }}/shared/code/tce_functions_form.php"
     regexp: "return '<input type=\"hidden\" name=\"csrf_token\" id=\"csrf_token\" value=\"' \\. F_getCSRFToken\\(\\) \\. '\" />';"
     replace: "return '';"
   when: tcexam_security_mode == 'none'
 
-- name: Restore F_getCSRFTokenField in strict mode
+- name: "Restore F_getCSRFTokenField in strict mode"
   ansible.builtin.replace:
     path: "{{ tcexam_web_root }}/shared/code/tce_functions_form.php"
     regexp: "return '';"
     replace: "return '<input type=\"hidden\" name=\"csrf_token\" id=\"csrf_token\" value=\"' . F_getCSRFToken() . '\" />';"
   when: tcexam_security_mode != 'none'
 
-- name: Patch session close() to use probabilistic GC (1%) in testing mode
+- name: "Patch session close() to use probabilistic GC (1%) in testing mode"
   ansible.builtin.replace:
     path: "{{ tcexam_web_root }}/shared/code/tce_functions_session.php"
     regexp: "\\$this->gc\\(ini_get\\('session\\.gc_maxlifetime'\\)\\);"
     replace: "if (rand(0, 99) === 0) { $this->gc(ini_get('session.gc_maxlifetime')); }"
   when: tcexam_security_mode == 'none'
 
-- name: Restore session close() always-GC in strict mode
+- name: "Restore session close() always-GC in strict mode"
   ansible.builtin.replace:
     path: "{{ tcexam_web_root }}/shared/code/tce_functions_session.php"
     regexp: "if \\(rand\\(0, 99\\) === 0\\) \\{ \\$this->gc\\(ini_get\\('session\\.gc_maxlifetime'\\)\\); \\}"
@@ -230,7 +230,7 @@
 # A Python script is copied to the target and run; cleaner than a
 # heredoc which causes YAML quoting nightmares.
 
-- name: Copy session UPSERT patch script to target
+- name: "Copy session UPSERT patch script to target"
   ansible.builtin.copy:
     dest: /tmp/patch_session_upsert.py
     mode: "0755"
@@ -335,14 +335,14 @@
           print('restored')
   when: tcexam_security_mode == 'none' or tcexam_security_mode != 'none'
 
-- name: Apply session UPSERT patch in testing mode
+- name: "Apply session UPSERT patch in testing mode"
   ansible.builtin.command:
     cmd: python3 /tmp/patch_session_upsert.py apply
   when: tcexam_security_mode == 'none'
   register: upsert_apply_result
   changed_when: "'patched' in upsert_apply_result.stdout"
 
-- name: Restore session write() SELECT+INSERT/UPDATE in strict mode
+- name: "Restore session write() SELECT+INSERT/UPDATE in strict mode"
   ansible.builtin.command:
     cmd: python3 /tmp/patch_session_upsert.py restore
   when: tcexam_security_mode != 'none'
@@ -365,41 +365,41 @@
 # steady state (pm=static, 200 workers) it fires 200 times total and
 # then the setting is cached for the lifetime of that worker/connection.
 
-- name: Patch F_db_connect to SET synchronous_commit=off in testing mode
+- name: "Patch F_db_connect to SET synchronous_commit=off in testing mode"
   ansible.builtin.replace:
     path: "{{ tcexam_web_root }}/shared/code/tce_db_dal_postgresql.php"
     regexp: "(if \\(! \\$db = @pg_connect\\(\\$connection_string\\)\\) \\{\n        return false;\n    \\})\n\n    return \\$db;"
     replace: "\\1\n    @pg_query($db, \"SET synchronous_commit=off\");\n    return $db;"
   when: tcexam_security_mode == 'none'
 
-- name: Restore F_db_connect without synchronous_commit override in strict mode
+- name: "Restore F_db_connect without synchronous_commit override in strict mode"
   ansible.builtin.replace:
     path: "{{ tcexam_web_root }}/shared/code/tce_db_dal_postgresql.php"
     regexp: "(if \\(! \\$db = @pg_connect\\(\\$connection_string\\)\\) \\{\n        return false;\n    \\})\n    @pg_query\\(\\$db, \"SET synchronous_commit=off\"\\);\n    return \\$db;"
     replace: "\\1\n\n    return $db;"
   when: tcexam_security_mode != 'none'
 
-- name: Set TCExam session fingerprint validation
+- name: "Set TCExam session fingerprint validation"
   ansible.builtin.lineinfile:
     path: "{{ tcexam_web_root }}/shared/config/tce_config.php"
     regexp: '^define\(''K_CHECK_SESSION_FINGERPRINT'', '
     line: "define('K_CHECK_SESSION_FINGERPRINT', {{ 'true' if (tcexam_check_session_fingerprint | bool) else 'false' }});"
 
-- name: Disable TCExam CSRF check for testing profile
+- name: "Disable TCExam CSRF check for testing profile"
   ansible.builtin.replace:
     path: "{{ tcexam_web_root }}/shared/code/tce_functions_form.php"
     regexp: "\\} elseif \\(empty\\(\\$_POST\\['csrf_token'\\]\\) \\|\\| ! checkCSRFToken\\(\\$_POST\\['csrf_token'\\]\\)\\) \\{"
     replace: "} elseif (false) {"
   when: tcexam_disable_csrf_check | bool
 
-- name: Enable TCExam CSRF check for strict profile
+- name: "Enable TCExam CSRF check for strict profile"
   ansible.builtin.replace:
     path: "{{ tcexam_web_root }}/shared/code/tce_functions_form.php"
     regexp: "\\} elseif \\(false\\) \\{"
     replace: "} elseif (empty($_POST['csrf_token']) || ! checkCSRFToken($_POST['csrf_token'])) {"
   when: not tcexam_disable_csrf_check | bool
 
-- name: Template shared DB config
+- name: "Template shared DB config"
   ansible.builtin.template:
     src: tce_db_config.php.j2
     dest: "{{ tcexam_web_root }}/shared/config/tce_db_config.php"
@@ -412,7 +412,7 @@
 # replicas and INSERT/UPDATE/DELETE to primary. This reduces primary
 # node load by ~70% under typical read-heavy workload.
 
-- name: Deploy R/W splitting wrapper
+- name: "Deploy R/W splitting wrapper"
   ansible.builtin.template:
     src: tce_db_rw_wrapper.php.j2
     dest: "{{ tcexam_web_root }}/shared/code/tce_db_rw_wrapper.php"
@@ -422,7 +422,7 @@
   when: tcexam_enable_rw_splitting | default(true)
 
 # Patch tce_db_dal_postgresql.php to use smart query routing
-- name: Copy R/W splitting patch script
+- name: "Copy R/W splitting patch script"
   ansible.builtin.copy:
     dest: /tmp/patch_rw_splitting.py
     mode: "0755"
@@ -488,14 +488,14 @@
            print('restored')
   when: tcexam_enable_rw_splitting | default(true)
 
-- name: Apply R/W splitting patch
+- name: "Apply R/W splitting patch"
   ansible.builtin.command:
     cmd: python3 /tmp/patch_rw_splitting.py apply
   when: tcexam_enable_rw_splitting | default(true)
   register: rw_patch_result
   changed_when: "'patched' in rw_patch_result.stdout"
 
-- name: Restore original F_db_query (disable R/W splitting)
+- name: "Restore original F_db_query (disable R/W splitting)"
   ansible.builtin.command:
     cmd: python3 /tmp/patch_rw_splitting.py restore
   when: not (tcexam_enable_rw_splitting | default(true))
@@ -510,7 +510,7 @@
 # Fix: Patch F_createTest and F_newTestLog to use INSERT ... RETURNING
 # which returns the ID in the same query, eliminating the race condition.
 
-- name: Copy INSERT RETURNING patch script to target
+- name: "Copy INSERT RETURNING patch script to target"
   ansible.builtin.copy:
     dest: /tmp/patch_insert_returning.py
     mode: "0755"
@@ -591,7 +591,7 @@
       else:
           print(f'partial: {patched}/4 patches applied')
 
-- name: Apply INSERT RETURNING patch for PgBouncer compatibility
+- name: "Apply INSERT RETURNING patch for PgBouncer compatibility"
   ansible.builtin.command:
     cmd: python3 /tmp/patch_insert_returning.py
   register: returning_patch_result
@@ -599,7 +599,7 @@
 
 # ── File permissions ──────────────────────────────────────────────
 
-- name: Set ownership on TCExam web root
+- name: "Set ownership on TCExam web root"
   ansible.builtin.file:
     path: "{{ tcexam_web_root }}"
     owner: "{{ tcexam_web_user }}"
@@ -607,17 +607,17 @@
     recurse: true
     state: directory
 
-- name: Set directory permissions on TCExam
+- name: "Set directory permissions on TCExam"
   ansible.builtin.shell:
     cmd: find {{ tcexam_web_root }} -type d -exec chmod 0755 {} \;
   changed_when: false
 
-- name: Set file permissions on TCExam
+- name: "Set file permissions on TCExam"
   ansible.builtin.shell:
     cmd: find {{ tcexam_web_root }} -type f -exec chmod 0644 {} \;
   changed_when: false
 
-- name: Ensure writable directories exist
+- name: "Ensure writable directories exist"
   ansible.builtin.file:
     path: "{{ tcexam_web_root }}/{{ item }}"
     state: directory
@@ -631,13 +631,13 @@
 
 # ── Nginx configuration ──────────────────────────────────────────
 
-- name: Remove default Nginx site
+- name: "Remove default Nginx site"
   ansible.builtin.file:
     path: /etc/nginx/sites-enabled/default
     state: absent
   notify: Restart nginx
 
-- name: Template Nginx vhost configuration
+- name: "Template Nginx vhost configuration"
   ansible.builtin.template:
     src: tcexam_nginx.conf.j2
     dest: /etc/nginx/sites-available/tcexam.conf
@@ -646,30 +646,31 @@
     mode: "0644"
   notify: Restart nginx
 
-- name: Enable TCExam Nginx site
+- name: "Enable TCExam Nginx site"
   ansible.builtin.file:
     src: /etc/nginx/sites-available/tcexam.conf
     dest: /etc/nginx/sites-enabled/tcexam.conf
     state: link
+    force: true
   notify: Restart nginx
 
 # ── Nginx performance tuning ─────────────────────────────────────
 
-- name: Set Nginx worker_connections for high concurrency
+- name: "Set Nginx worker_connections for high concurrency"
   ansible.builtin.lineinfile:
     path: /etc/nginx/nginx.conf
     regexp: '^\s*worker_connections\s+'
     line: "    worker_connections {{ tcexam_nginx_worker_connections }};"
   notify: Restart nginx
 
-- name: Set Nginx worker_processes to auto
+- name: "Set Nginx worker_processes to auto"
   ansible.builtin.lineinfile:
     path: /etc/nginx/nginx.conf
     regexp: '^\s*worker_processes\s+'
     line: "worker_processes auto;"
   notify: Restart nginx
 
-- name: Set Nginx keepalive_timeout
+- name: "Set Nginx keepalive_timeout"
   ansible.builtin.lineinfile:
     path: /etc/nginx/nginx.conf
     regexp: '^\s*keepalive_timeout\s+'
@@ -677,7 +678,7 @@
     insertafter: '^\s*gzip\s+on;'
   notify: Restart nginx
 
-- name: Set Nginx worker_rlimit_nofile
+- name: "Set Nginx worker_rlimit_nofile"
   ansible.builtin.lineinfile:
     path: /etc/nginx/nginx.conf
     regexp: '^\s*worker_rlimit_nofile\s+'
@@ -685,9 +686,17 @@
     insertbefore: '^\s*events\s*\{'
   notify: Restart nginx
 
+- name: "Enable Nginx multi_accept"
+  ansible.builtin.lineinfile:
+    path: /etc/nginx/nginx.conf
+    regexp: '^\s*#?\s*multi_accept\s+'
+    line: "	multi_accept on;"
+    insertafter: '^\s*worker_connections\s+'
+  notify: Restart nginx
+
 # ── PHP-FPM configuration ────────────────────────────────────────
 
-- name: Template PHP-FPM pool configuration
+- name: "Template PHP-FPM pool configuration"
   ansible.builtin.template:
     src: php_fpm_pool.conf.j2
     dest: "/etc/php/{{ tcexam_php_version }}/fpm/pool.d/www.conf"
@@ -696,7 +705,7 @@
     mode: "0644"
   notify: Restart php-fpm
 
-- name: Template PHP performance configuration
+- name: "Template PHP performance configuration"
   ansible.builtin.template:
     src: php_performance.ini.j2
     dest: "/etc/php/{{ tcexam_php_version }}/fpm/conf.d/99-tcexam-performance.ini"
@@ -707,13 +716,13 @@
 
 # ── Start services ───────────────────────────────────────────────
 
-- name: Enable and start PHP-FPM
+- name: "Enable and start PHP-FPM"
   ansible.builtin.systemd:
     name: "php{{ tcexam_php_version }}-fpm"
     state: started
     enabled: true
 
-- name: Enable and start Nginx
+- name: "Enable and start Nginx"
   ansible.builtin.systemd:
     name: nginx
     state: started

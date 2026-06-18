@@ -14,15 +14,12 @@ pgbouncer_version: "1.23.1"
 pgbouncer_listen_addr: "127.0.0.1"
 pgbouncer_listen_port: 6432
 
-# Pool mode: transaction for all topologies
-# - transaction: connection returned after each transaction, enabling per-query
-#   load distribution via HAProxy roundrobin. Safe for MM because:
-#   1. PHP sessions stored in Redis (not PostgreSQL) — independent of PgBouncer
-#   2. R/W wrapper routes critical table reads (tce_sessions) through write pool
-#   3. Logical replication lag ~100ms << K6 login backoff 1-2s
-#   4. TCExam uses no PG session-level state (SET, temp tables)
-# - statement: connection returned after each statement (most aggressive, unused)
-pgbouncer_pool_mode: "{{ 'session' if topology in ['mm-ring', 'mm-triangle'] else 'transaction' }}"
+# Pool mode default is 'transaction' (used by ms-*). mm-* overrides this to
+# 'session' in group_vars/core_node.yml. session mode holds a backend connection
+# per client session, but does NOT provide per-user node affinity: PgBouncer is a
+# single source IP to HAProxy, so roundrobin still scatters writes across MM
+# primaries. See docs/adr/0002-pgbouncer-mm-session-pool.md.
+pgbouncer_pool_mode: "transaction"
 
 # --- Pool Sizing ---
 # max_client_conn: Max connections from PHP-FPM to PgBouncer

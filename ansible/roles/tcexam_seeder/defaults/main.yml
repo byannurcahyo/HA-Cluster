@@ -6,7 +6,7 @@ tcexam_db_name: tcexam
 tcexam_db_user: tcexam
 tcexam_db_password: "{{ vault_tcexam_db_password | default('changeme') }}"
 # tcexam_db_host: Use direct DB node connection to avoid HAProxy auth issues
-tcexam_db_host: "{{ hostvars['node1']['ansible_host'] | default('43.156.180.191') }}"
+tcexam_db_host: "{{ hostvars['node1']['ansible_host'] | default('43.156.2.132') }}"
 
 # HAProxy write port (used by seeder to connect)
 haproxy_write_port: 5000

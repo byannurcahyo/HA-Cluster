@@ -11,38 +11,38 @@
 # IMPORTANT: Run this only AFTER deploy_monitoring.yml has succeeded on
 # the monitoring VM and you have verified that dashboards are working.
 
-- name: Remove Prometheus and Grafana from core node
+- name: "Remove Prometheus and Grafana from core node"
   hosts: core_node
   become: true
 
   tasks:
-    - name: Stop and disable Prometheus
+    - name: "Stop and disable Prometheus"
       ansible.builtin.systemd:
         name: prometheus
         state: stopped
         enabled: false
       ignore_errors: true
 
-    - name: Remove Prometheus systemd service
+    - name: "Remove Prometheus systemd service"
       ansible.builtin.file:
         path: /etc/systemd/system/prometheus.service
         state: absent
       notify: Reload systemd
 
-    - name: Stop and disable Grafana
+    - name: "Stop and disable Grafana"
       ansible.builtin.systemd:
         name: grafana-server
         state: stopped
         enabled: false
       ignore_errors: true
 
-    - name: Uninstall Grafana package
+    - name: "Uninstall Grafana package"
       ansible.builtin.apt:
         name: grafana
         state: absent
         purge: false
 
-    - name: Remove Prometheus binary
+    - name: "Remove Prometheus binary"
       ansible.builtin.file:
         path: "{{ item }}"
         state: absent
@@ -50,7 +50,7 @@
         - /usr/local/bin/prometheus
         - /usr/local/bin/promtool
 
-    - name: Remove Prometheus config and data directories
+    - name: "Remove Prometheus config and data directories"
       ansible.builtin.file:
         path: "{{ item }}"
         state: absent
@@ -58,13 +58,13 @@
         - /etc/prometheus
         - /var/lib/prometheus
 
-    - name: Remove Prometheus user
+    - name: "Remove Prometheus user"
       ansible.builtin.user:
         name: prometheus
         state: absent
       ignore_errors: true
 
-    - name: Remove UFW rules no longer needed on core
+    - name: "Remove UFW rules no longer needed on core"
       community.general.ufw:
         rule: allow
         port: "{{ item.port | string }}"
@@ -75,11 +75,11 @@
         - { port: 3000 }   # Grafana (now on monitoring VM)
       ignore_errors: true
 
-    - name: Reload systemd daemon
+    - name: "Reload systemd daemon"
       ansible.builtin.systemd:
         daemon_reload: true
 
   handlers:
-    - name: Reload systemd
+    - name: "Reload systemd"
       ansible.builtin.systemd:
         daemon_reload: true

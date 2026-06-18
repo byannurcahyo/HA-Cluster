@@ -89,6 +89,6 @@ server {
     }
 
     # Logging
-    access_log /var/log/nginx/tcexam_access.log;
+    access_log {{ tcexam_nginx_access_log | default('off') }};
     error_log /var/log/nginx/tcexam_error.log;
 }

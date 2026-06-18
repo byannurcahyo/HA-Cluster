@@ -12,7 +12,7 @@
 #   - Grafana on monitoring_node
 #   - Nginx reverse proxy on monitoring_node (/ → Grafana, /prometheus/ → Prometheus)
 
-- name: Base system setup on monitoring node
+- name: "Base system setup on monitoring node"
   hosts: monitoring_node
   become: true
   vars_files:
@@ -21,7 +21,7 @@
     - common
   tags: [common]
 
-- name: Deploy exporters on all hosts
+- name: "Deploy exporters on all hosts"
   hosts: all
   become: true
   vars_files:
@@ -30,7 +30,7 @@
     - exporters
   tags: [exporters]
 
-- name: Deploy Prometheus on monitoring node
+- name: "Deploy Prometheus on monitoring node"
   hosts: monitoring_node
   become: true
   vars_files:
@@ -40,7 +40,7 @@
     - prometheus
   tags: [prometheus]
 
-- name: Deploy Grafana on monitoring node
+- name: "Deploy Grafana on monitoring node"
   hosts: monitoring_node
   become: true
   vars_files:
@@ -49,7 +49,7 @@
     - grafana
   tags: [grafana]
 
-- name: Deploy Nginx reverse proxy on monitoring node
+- name: "Deploy Nginx reverse proxy on monitoring node"
   hosts: monitoring_node
   become: true
   vars_files:

@@ -3,14 +3,14 @@
 # PgBouncer Role Tasks
 # =============================================================================
 
-- name: Install PgBouncer
+- name: "Install PgBouncer"
   ansible.builtin.apt:
     name: pgbouncer
     state: present
     update_cache: yes
   tags: [pgbouncer, install]
 
-- name: Ensure PgBouncer directories exist
+- name: "Ensure PgBouncer directories exist"
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
@@ -23,7 +23,7 @@
     - "{{ pgbouncer_unix_socket_dir }}"
   tags: [pgbouncer, config]
 
-- name: Create PgBouncer configuration
+- name: "Create PgBouncer configuration"
   ansible.builtin.template:
     src: pgbouncer.ini.j2
     dest: "{{ pgbouncer_config_dir }}/pgbouncer.ini"
@@ -33,7 +33,7 @@
   notify: Restart PgBouncer
   tags: [pgbouncer, config]
 
-- name: Create PgBouncer userlist
+- name: "Create PgBouncer userlist"
   ansible.builtin.template:
     src: userlist.txt.j2
     dest: "{{ pgbouncer_auth_file }}"
@@ -43,14 +43,14 @@
   notify: Restart PgBouncer
   tags: [pgbouncer, config]
 
-- name: Create PgBouncer systemd override directory
+- name: "Create PgBouncer systemd override directory"
   ansible.builtin.file:
     path: /etc/systemd/system/pgbouncer.service.d
     state: directory
     mode: '0755'
   tags: [pgbouncer, config]
 
-- name: Configure PgBouncer systemd service
+- name: "Configure PgBouncer systemd service"
   ansible.builtin.template:
     src: pgbouncer.service.override.j2
     dest: /etc/systemd/system/pgbouncer.service.d/override.conf
@@ -60,7 +60,7 @@
     - Restart PgBouncer
   tags: [pgbouncer, config]
 
-- name: Enable and start PgBouncer
+- name: "Enable and start PgBouncer"
   ansible.builtin.systemd:
     name: pgbouncer
     enabled: yes
@@ -68,7 +68,7 @@
     daemon_reload: yes
   tags: [pgbouncer, service]
 
-- name: Wait for PgBouncer to be ready
+- name: "Wait for PgBouncer to be ready"
   ansible.builtin.wait_for:
     host: "{{ pgbouncer_listen_addr }}"
     port: "{{ pgbouncer_listen_port }}"

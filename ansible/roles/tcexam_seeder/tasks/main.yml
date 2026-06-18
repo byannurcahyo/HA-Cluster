@@ -7,7 +7,7 @@
 # ------------------------------------------------------------------
 # Step 1: Ensure Python3 and pip are installed
 # ------------------------------------------------------------------
-- name: Install Python3 and pip
+- name: "Install Python3 and pip"
   apt:
     name: "{{ python_packages }}"
     state: present
@@ -17,7 +17,7 @@
 # ------------------------------------------------------------------
 # Step 2: Copy seeder scripts to core node
 # ------------------------------------------------------------------
-- name: Create seeder installation directory
+- name: "Create seeder installation directory"
   file:
     path: "{{ seeder_install_dir }}"
     state: directory
@@ -25,7 +25,7 @@
     group: root
     mode: "0755"
 
-- name: Copy seeder scripts to core node
+- name: "Copy seeder scripts to core node"
   synchronize:
     src: "{{ seeder_src_dir }}/"
     dest: "{{ seeder_install_dir }}/"
@@ -38,7 +38,7 @@
     delete: false
   register: seeder_files_copied
 
-- name: Set ownership and permissions for seeder directory
+- name: "Set ownership and permissions for seeder directory"
   file:
     path: "{{ seeder_install_dir }}"
     owner: root
@@ -49,18 +49,18 @@
 # ------------------------------------------------------------------
 # Step 3: Install Python requirements in virtualenv
 # ------------------------------------------------------------------
-- name: Create Python virtual environment
+- name: "Create Python virtual environment"
   command: python3 -m venv {{ seeder_venv_dir }}
   args:
     creates: "{{ seeder_venv_dir }}/bin/activate"
 
-- name: Upgrade pip in virtualenv
+- name: "Upgrade pip in virtualenv"
   pip:
     name: pip
     state: latest
     virtualenv: "{{ seeder_venv_dir }}"
 
-- name: Install Python requirements
+- name: "Install Python requirements"
   pip:
     requirements: "{{ seeder_install_dir }}/{{ seeder_requirements }}"
     virtualenv: "{{ seeder_venv_dir }}"
@@ -69,7 +69,7 @@
 # ------------------------------------------------------------------
 # Step 4: Create TCExam database if not exists
 # ------------------------------------------------------------------
-- name: Check if TCExam database exists
+- name: "Check if TCExam database exists"
   command: >
     psql
     -h {{ tcexam_db_host }}
@@ -83,7 +83,7 @@
     PGPASSWORD: "{{ postgresql_superuser_password }}"
   no_log: true
 
-- name: Create TCExam database via HAProxy
+- name: "Create TCExam database via HAProxy"
   command: >
     psql
     -h {{ tcexam_db_host }}
@@ -98,7 +98,7 @@
   when: db_exists.stdout | default('') | trim != '1'
   no_log: true
 
-- name: Ensure TCExam database exists on all mm-ring nodes
+- name: "Ensure TCExam database exists on all mm-ring nodes"
   command: >
     psql
     -h {{ hostvars[item]['ansible_host'] }}
@@ -120,7 +120,7 @@
 # ------------------------------------------------------------------
 # Step 5: Create TCExam database user if not exists
 # ------------------------------------------------------------------
-- name: Create TCExam database user
+- name: "Create TCExam database user"
   shell: >
     PGPASSWORD="{{ postgresql_superuser_password }}" psql
     -h {{ tcexam_db_host }}
@@ -137,7 +137,7 @@
   no_log: true
   when: user_exists.stdout | default('') | trim != '1'
 
-- name: Ensure TCExam user exists on all mm-ring nodes
+- name: "Ensure TCExam user exists on all mm-ring nodes"
   shell: >
     PGPASSWORD="{{ postgresql_superuser_password }}" psql
     -h {{ hostvars[item]['ansible_host'] }}
@@ -163,19 +163,19 @@
 # ------------------------------------------------------------------
 # Step 6: Run migration scripts from TCExam install directory
 # ------------------------------------------------------------------
-- name: Check for TCExam SQL install directory
+- name: "Check for TCExam SQL install directory"
   stat:
     path: "{{ tcexam_install_sql_dir }}"
   register: tcexam_install_sql_dir_stat
 
-- name: Fail when migration is enabled but SQL directory is missing
+- name: "Fail when migration is enabled but SQL directory is missing"
   fail:
     msg: "TCExam SQL directory not found at {{ tcexam_install_sql_dir }}"
   when:
     - run_migrations | bool
     - not tcexam_install_sql_dir_stat.stat.exists | default(false)
 
-- name: Run TCExam migration helper
+- name: "Run TCExam migration helper"
   command: >
     {{ seeder_venv_dir }}/bin/python3
     {{ seeder_install_dir }}/migrate.py
@@ -193,7 +193,7 @@
     - run_migrations | bool
     - tcexam_install_sql_dir_stat.stat.exists | default(false)
 
-- name: Run migration on all mm-ring/mm-triangle nodes
+- name: "Run migration on all mm-ring/mm-triangle nodes"
   command: >
     {{ seeder_venv_dir }}/bin/python3
     {{ seeder_install_dir }}/migrate.py
@@ -216,7 +216,7 @@
   run_once: true
   no_log: true
 
-- name: Ensure TCExam user can access schema objects
+- name: "Ensure TCExam user can access schema objects"
   command: >
     psql
     -h {{ tcexam_db_host }}
@@ -234,7 +234,7 @@
   failed_when: false
   no_log: true
 
-- name: Ensure TCExam user can access schema objects on all mm-ring nodes
+- name: "Ensure TCExam user can access schema objects on all mm-ring nodes"
   command: >
     psql
     -h {{ hostvars[item]['ansible_host'] }}
@@ -268,7 +268,7 @@
 # - Answer submission: filters on tce_tests_logs_answers
 
 # Session composite index: covers ID + expiry predicates
-- name: Create composite index on tce_sessions for high-concurrency reads
+- name: "Create composite index on tce_sessions for high-concurrency reads"
   command: >
     psql
     -h {{ tcexam_db_host }}
@@ -284,7 +284,7 @@
   no_log: true
 
 # Test logs answers index: fast retrieval and insertion of answers
-- name: Create index on tce_tests_logs_answers for answer submission
+- name: "Create index on tce_tests_logs_answers for answer submission"
   command: >
     psql
     -h {{ tcexam_db_host }}
@@ -299,7 +299,7 @@
   failed_when: false
   no_log: true
 
-- name: Create indexes on all mm-ring nodes
+- name: "Create indexes on all mm-ring nodes"
   command: >
     psql
     -h {{ hostvars[item]['ansible_host'] }}
@@ -320,7 +320,7 @@
   no_log: true
 
 # VACUUM ANALYZE to update table statistics after indexing
-- name: Run VACUUM ANALYZE to update table statistics
+- name: "Run VACUUM ANALYZE to update table statistics"
   command: >
     psql
     -h {{ tcexam_db_host }}
@@ -334,9 +334,46 @@
   no_log: true
 
 # ------------------------------------------------------------------
+# Step 6c (pglogical, mm-*): Detach the data plane BEFORE seeding (isolate node1).
+# ------------------------------------------------------------------
+# The seeder populates ONLY node1 (tcexam_db_host). If a subscription is active
+# during seeding, the seeder's TRUNCATE is captured as QUEUED_TRUNCATE and crashes
+# the subscriber's apply worker (tables with FKs). Therefore DROP all subscriptions
+# first so node1 is isolated while being seeded; the data plane + backfill via COPY
+# are rebuilt AFTER seeding (Step 8). Idempotent: no-op when no subscription exists.
+# This makes `make seed` safe to re-run from any state.
+- name: "pglogical seed: Drop all subscriptions before seeding (isolate node1, mm-*)"
+  ansible.builtin.shell: |
+    set -e
+    # Iterate each local pglogical subscription on this node, then drop one by one.
+    # pglogical.subscription = pglogical catalog (NOT native pg_subscription).
+    # drop_subscription stops the apply worker + drops the slot, so the node is
+    # fully detached from the data plane before being seeded.
+    for s in $(psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A \
+        -c "SELECT sub_name FROM pglogical.subscription;"); do
+      psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} \
+        -c "SELECT pglogical.drop_subscription('$s');"
+    done
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  # delegate_to + loop over all db_nodes: run teardown ON EVERY node (locally on each),
+  # not only node1 — pglogical subscriptions are per-node, so node2/node3 must also be
+  # dropped so the seeder's TRUNCATE on node1 is not captured & does not crash the
+  # subscriber's apply worker. run_once prevents the loop from running per-host (the
+  # host iteration is replaced by `item` from delegate_to).
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  register: _pgl_teardown
+  changed_when: "'drop_subscription' in _pgl_teardown.stdout"
+  run_once: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+# ------------------------------------------------------------------
 # Step 7: Run the seeder script
 # ------------------------------------------------------------------
-- name: Run TCExam seeder
+- name: "Run TCExam seeder"
   command: >
     {{ seeder_venv_dir }}/bin/python3 {{ seeder_install_dir }}/{{ seeder_script }}
     --host {{ tcexam_db_host }}
@@ -351,296 +388,187 @@
   register: seeder_result
   changed_when: "'seeded' in seeder_result.stdout | default('') | lower"
 
-- name: Display seeder output
+- name: "Display seeder output"
   debug:
     msg: "{{ seeder_result.stdout_lines | default(['No output']) }}"
 
-- name: "Step 8.1: Disable all subscriptions on all nodes"
-  ansible.builtin.shell: |
-    PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
-    DO $$
-    DECLARE
-      sub_rec RECORD;
-    BEGIN
-      FOR sub_rec IN SELECT subname FROM pg_subscription LOOP
-        EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' DISABLE';
-        RAISE NOTICE 'Disabled % on {{ item }}', sub_rec.subname;
-      END LOOP;
-    END $$;
-    EOSQL
-  loop: "{{ groups['db_nodes'] }}"
-  loop_control:
-    label: "{{ item }}"
-  run_once: true
-  changed_when: true
-  when: topology in ['mm-ring', 'mm-triangle']
+# ==================================================================
+# Step 8 (pglogical, mm-*): Rebuild the data plane + backfill via COPY.
+# ==================================================================
+# node1 is seeded (isolated; Step 6c dropped all subscriptions). Now:
+#   a. Empty node2/node3 (local TRUNCATE CASCADE — FK-safe, no sub yet so not
+#      replicated). Targets must be empty so the backfill COPY does not conflict.
+#   b. Register tables into the replication set + DISABLE TRUNCATE replication (repsets.yml).
+#   c. Re-create the mesh/ring subscriptions (synchronize_data=false).
+#   d. Backfill: alter_subscription_synchronize(truncate:=false) -> COPY node1 to
+#      the empty targets. COPY is FK-safe (sync worker uses session_replication_role=replica),
+#      and WITHOUT truncate (=false) so it does not hit "cannot truncate ... FK".
+#   e. Wait for row-count convergence.
+#   f. Modulo sequence sharding (START from MAX(id) after convergence).
+#   g. Verify all subscriptions are replicating.
 
-- name: "Step 8.2: Truncate all public tables on {{ item }}"
+- name: "pglogical seed: Empty node2/node3 before backfill (mm-*)"
   ansible.builtin.shell: |
-    PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} --set ON_ERROR_STOP=1 <<'EOSQL'
     DO $$
-    DECLARE
-      tbl_rec RECORD;
+    DECLARE tbls text;
     BEGIN
-      FOR tbl_rec IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
-        EXECUTE 'TRUNCATE TABLE ' || quote_ident(tbl_rec.tablename) || ' CASCADE';
-      END LOOP;
-      RAISE NOTICE 'Truncated all public tables on {{ item }}';
+      SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')
+        INTO tbls FROM pg_tables WHERE schemaname = 'public';
+      IF tbls IS NOT NULL THEN
+        EXECUTE 'TRUNCATE TABLE ' || tbls || ' RESTART IDENTITY CASCADE';
+      END IF;
     END $$;
     EOSQL
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  delegate_to: "{{ item }}"
   loop: "{{ groups['db_nodes'][1:] }}"
   loop_control:
     label: "{{ item }}"
-  run_once: true
   changed_when: true
+  run_once: true
   when: topology in ['mm-ring', 'mm-triangle']
 
-- name: "Step 8.3: Drop and recreate from_node1 subscription on {{ item }}"
-  ansible.builtin.shell: |
-    PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
-    DROP SUBSCRIPTION IF EXISTS sub_{{ item }}_from_{{ groups['db_nodes'][0] }};
-    CREATE SUBSCRIPTION sub_{{ item }}_from_{{ groups['db_nodes'][0] }}
-      CONNECTION 'host={{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} port={{ postgresql_port }} dbname={{ tcexam_db_name }} user={{ postgresql_superuser }} password={{ postgresql_superuser_password }}'
-      PUBLICATION pub_{{ groups['db_nodes'][0] }}
-      WITH (origin = {{ 'any' if (mm_write_mode | default('single-writer') == 'multi-writer') else 'none' }}, copy_data = true);
-    EOSQL
+- name: "pglogical seed: Register tables into replication set + disable TRUNCATE replication (mm-*)"
+  ansible.builtin.include_role:
+    name: pglogical_replication
+    tasks_from: repsets.yml
+  run_once: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+- name: "pglogical seed: Re-create full-mesh subscriptions (mm-triangle)"
+  ansible.builtin.include_role:
+    name: pglogical_replication
+    tasks_from: mm_triangle.yml
+  run_once: true
+  when: topology == 'mm-triangle'
+
+- name: "pglogical seed: Re-create cascading-ring subscriptions (mm-ring)"
+  ansible.builtin.include_role:
+    name: pglogical_replication
+    tasks_from: mm_ring.yml
+  run_once: true
+  when: topology == 'mm-ring'
+
+- name: "pglogical seed: Capture reference tce_users row-count from node1"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A
+    -c "SELECT count(*) FROM tce_users;"
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  delegate_to: "{{ groups['db_nodes'][0] }}"
+  register: _pgl_ref_users
+  changed_when: false
+  run_once: true
+  when: topology in ['mm-ring', 'mm-triangle']
+
+# --- Triangle: node2 & node3 are backfilled directly from node1 (parallel) ---
+- name: "pglogical seed (triangle): Backfill COPY node1 -> node2/node3"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }}
+    -c "SELECT pglogical.alter_subscription_synchronize('sub_{{ item }}_from_{{ groups['db_nodes'][0] }}', false);"
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  delegate_to: "{{ item }}"
   loop: "{{ groups['db_nodes'][1:] }}"
   loop_control:
     label: "{{ item }}"
-  run_once: true
   changed_when: true
-  when: topology in ['mm-ring', 'mm-triangle']
+  run_once: true
+  when: topology == 'mm-triangle'
 
-- name: "Step 8.4: Wait for initial table sync on {{ item }}"
-  ansible.builtin.shell: >
-    PGPASSWORD='{{ postgresql_superuser_password }}' psql
-    -h {{ hostvars[item]['ansible_host'] }}
-    -p {{ postgresql_port }}
-    -U {{ postgresql_superuser }}
-    -d {{ tcexam_db_name }}
-    -t -A -c "SELECT COUNT(*) FROM pg_subscription_rel sr JOIN pg_subscription s ON sr.srsubid = s.oid WHERE s.subname = 'sub_{{ item }}_from_{{ groups['db_nodes'][0] }}' AND sr.srsubstate != 'r';"
-  register: step8_sync_check
-  until: step8_sync_check.stdout | trim | int == 0
+- name: "pglogical seed (triangle): Wait for node2/node3 to converge with node1"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A
+    -c "SELECT count(*) FROM tce_users;"
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  delegate_to: "{{ item }}"
+  register: _pgl_conv_tri
+  changed_when: false
   retries: 120
   delay: 5
+  until:
+    - (_pgl_ref_users.stdout | trim | int) > 0
+    - (_pgl_conv_tri.stdout | trim | int) == (_pgl_ref_users.stdout | trim | int)
   loop: "{{ groups['db_nodes'][1:] }}"
   loop_control:
     label: "{{ item }}"
   run_once: true
-  changed_when: false
-  when: topology in ['mm-ring', 'mm-triangle']
+  when: topology == 'mm-triangle'
 
-- name: "Step 8.5: Verify tce_users row counts match between node1 and {{ item }}"
-  ansible.builtin.shell: |
-    NODE1_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
-    {{ item | upper }}_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
-    echo "node1=$NODE1_COUNT {{ item }}=${{ item | upper }}_COUNT"
-    [ "$NODE1_COUNT" -gt 0 ] && [ "$NODE1_COUNT" = "${{ item | upper }}_COUNT" ]
-  register: step8_row_check
-  loop: "{{ groups['db_nodes'][1:] }}"
-  loop_control:
-    label: "{{ item }}"
-  run_once: true
-  changed_when: false
-  when: topology in ['mm-ring', 'mm-triangle']
-
-- name: "Step 8.5: Display row count verification"
-  ansible.builtin.debug:
-    msg: "{{ item.item }}: {{ item.stdout | default('SKIPPED') }}"
-  loop: "{{ step8_row_check.results | default([]) }}"
-  loop_control:
-    label: "{{ item.item }}"
-  run_once: true
-  when: topology in ['mm-ring', 'mm-triangle']
-
-- name: "Step 8.5b: Check from_node1 subscription rels ready on {{ item }}"
-  ansible.builtin.shell: >
-    PGPASSWORD='{{ postgresql_superuser_password }}' psql
-    -h {{ hostvars[item]['ansible_host'] }}
-    -p {{ postgresql_port }}
-    -U {{ postgresql_superuser }}
-    -d {{ tcexam_db_name }}
-    -t -A -c "SELECT COUNT(*) FROM pg_subscription_rel sr
-    JOIN pg_subscription s ON sr.srsubid = s.oid
-    WHERE s.subname = 'sub_{{ item }}_from_{{ groups['db_nodes'][0] }}'
-    AND sr.srsubstate != 'r';"
-  register: step8_rels_ready
-  until: step8_rels_ready.stdout | trim | int == 0
-  retries: 60
-  delay: 5
-  loop: "{{ groups['db_nodes'][1:] }}"
-  loop_control:
-    label: "{{ item }}"
-  run_once: true
-  changed_when: false
-  when: topology in ['mm-ring', 'mm-triangle']
-
-- name: "Step 8.5b: Check from_node1 apply errors on {{ item }}"
-  ansible.builtin.shell: >
-    PGPASSWORD='{{ postgresql_superuser_password }}' psql
-    -h {{ hostvars[item]['ansible_host'] }}
-    -p {{ postgresql_port }}
-    -U {{ postgresql_superuser }}
-    -d {{ tcexam_db_name }}
-    -t -A -c "SELECT COALESCE(apply_error_count, 0)
-    FROM pg_stat_subscription_stats
-    WHERE subname = 'sub_{{ item }}_from_{{ groups['db_nodes'][0] }}';"
-  register: step8_apply_errors
-  until: (step8_apply_errors.stdout | trim | int) == 0
-  retries: 60
-  delay: 5
-  loop: "{{ groups['db_nodes'][1:] }}"
-  loop_control:
-    label: "{{ item }}"
-  run_once: true
-  changed_when: false
-  when: topology in ['mm-ring', 'mm-triangle']
-
-- name: "Step 8.5b: Display subscription sync status"
-  ansible.builtin.debug:
-    msg: "{{ item.item }}: rels={{ item.stdout | default('?') }}"
-  loop: "{{ step8_rels_ready.results | default([]) }}"
-  loop_control:
-    label: "{{ item.item }}"
-  run_once: true
-  when: topology in ['mm-ring', 'mm-triangle']
-
-- name: "Step 8.5b: Display apply error status"
-  ansible.builtin.debug:
-    msg: "{{ item.item }}: apply_errors={{ item.stdout | default('?') }}"
-  loop: "{{ step8_apply_errors.results | default([]) }}"
-  loop_control:
-    label: "{{ item.item }}"
-  run_once: true
-  when: topology in ['mm-ring', 'mm-triangle']
-
-- name: "Step 8.6: Re-enable cross-subscriptions on {{ item }}"
-  ansible.builtin.shell: |
-    PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
-    DO $$
-    DECLARE
-      sub_rec RECORD;
-      slot_exists BOOLEAN;
-    BEGIN
-      FOR sub_rec IN SELECT subname FROM pg_subscription WHERE subname NOT LIKE '%from_{{ groups['db_nodes'][0] }}%' LOOP
-        -- Check that the replication slot exists before re-enabling
-        SELECT EXISTS(
-          SELECT 1 FROM pg_replication_slots
-          WHERE slot_name = sub_rec.subname
-        ) INTO slot_exists;
-
-        IF slot_exists THEN
-          EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' ENABLE';
-          RAISE NOTICE 'Re-enabled % on {{ item }}', sub_rec.subname;
-        ELSE
-          RAISE WARNING 'Slot missing for %, skipping re-enable on {{ item }}', sub_rec.subname;
-        END IF;
-      END LOOP;
-    END $$;
-    EOSQL
-  loop: "{{ groups['db_nodes'][1:] }}"
-  loop_control:
-    label: "{{ item }}"
-  run_once: true
+# --- Ring: sequential backfill node1->node2, then node2->node3 (cascade) ---
+# MUST be serial (not parallel like triangle): in the ring, node3 copies from node2,
+# so node2 MUST have converged with node1 before node3 is backfilled — otherwise
+# node3 copies a node2 that is still empty/partial. This is the 2-hop cost that makes
+# mm-ring slower than mm-triangle (see the note in patroni.yml.j2).
+- name: "pglogical seed (ring): Backfill COPY node1 -> node2"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }}
+    -c "SELECT pglogical.alter_subscription_synchronize('sub_{{ groups['db_nodes'][1] }}_from_{{ groups['db_nodes'][0] }}', false);"
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  delegate_to: "{{ groups['db_nodes'][1] }}"
   changed_when: true
-  when: topology in ['mm-ring', 'mm-triangle']
-
-- name: "Step 8.7: Re-enable all subscriptions on node1"
-  ansible.builtin.shell: |
-    PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} <<'EOSQL'
-    DO $$
-    DECLARE
-      sub_rec RECORD;
-    BEGIN
-      FOR sub_rec IN SELECT subname FROM pg_subscription LOOP
-        EXECUTE 'ALTER SUBSCRIPTION ' || quote_ident(sub_rec.subname) || ' ENABLE';
-        RAISE NOTICE 'Re-enabled % on node1', sub_rec.subname;
-      END LOOP;
-    END $$;
-    EOSQL
   run_once: true
+  when: topology == 'mm-ring'
+
+- name: "pglogical seed (ring): Wait for node2 to converge with node1"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A
+    -c "SELECT count(*) FROM tce_users;"
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  delegate_to: "{{ groups['db_nodes'][1] }}"
+  register: _pgl_conv_r2
+  changed_when: false
+  retries: 120
+  delay: 5
+  until:
+    - (_pgl_ref_users.stdout | trim | int) > 0
+    - (_pgl_conv_r2.stdout | trim | int) == (_pgl_ref_users.stdout | trim | int)
+  run_once: true
+  when: topology == 'mm-ring'
+
+- name: "pglogical seed (ring): Backfill COPY node2 -> node3"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }}
+    -c "SELECT pglogical.alter_subscription_synchronize('sub_{{ groups['db_nodes'][2] }}_from_{{ groups['db_nodes'][1] }}', false);"
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  delegate_to: "{{ groups['db_nodes'][2] }}"
   changed_when: true
-  when: topology in ['mm-ring', 'mm-triangle']
-
-- name: "Step 8.8: Wait for row count convergence on {{ item }}"
-  ansible.builtin.shell: |
-    NODE1_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
-    THIS_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
-    DISABLED=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "
-      SELECT COUNT(*) FROM pg_subscription WHERE subenabled = false;")
-
-    echo "{{ item }}: node1=$NODE1_COUNT this=$THIS_COUNT disabled=$DISABLED"
-
-    if [ "$NODE1_COUNT" != "$THIS_COUNT" ]; then
-      echo "PENDING: row count mismatch (node1=$NODE1_COUNT, {{ item }}=$THIS_COUNT)"
-      exit 1
-    fi
-
-    echo "OK: row counts converged ({{ item }}=$THIS_COUNT)"
-  register: step8_convergence
-  until: step8_convergence.rc == 0
-  retries: 30
-  delay: 10
-  loop: "{{ groups['db_nodes'][1:] }}"
-  loop_control:
-    label: "{{ item }}"
   run_once: true
+  when: topology == 'mm-ring'
+
+- name: "pglogical seed (ring): Wait for node3 to converge with node1"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A
+    -c "SELECT count(*) FROM tce_users;"
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  delegate_to: "{{ groups['db_nodes'][2] }}"
+  register: _pgl_conv_r3
   changed_when: false
-  when: topology in ['mm-ring', 'mm-triangle']
+  retries: 120
+  delay: 5
+  until:
+    - (_pgl_ref_users.stdout | trim | int) > 0
+    - (_pgl_conv_r3.stdout | trim | int) == (_pgl_ref_users.stdout | trim | int)
+  run_once: true
+  when: topology == 'mm-ring'
 
-- name: "Step 8.8: Display convergence status"
-  ansible.builtin.debug:
-    msg: "{{ item.item }}: {{ item.stdout | default('SKIPPED') }}"
-  loop: "{{ step8_convergence.results | default([]) }}"
-  loop_control:
-    label: "{{ item.item }}"
+- name: "pglogical seed: Modulo sequence sharding (after data converged)"
+  ansible.builtin.include_role:
+    name: pglogical_replication
+    tasks_from: sequences.yml
   run_once: true
   when: topology in ['mm-ring', 'mm-triangle']
 
-- name: "Step 8.9: Verify all subscriptions active and no apply errors"
-  ansible.builtin.shell: |
-    TOTAL=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM pg_subscription;")
-    DISABLED=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM pg_subscription WHERE subenabled = false;")
-    ERRORS=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COALESCE(SUM(CASE WHEN subname IS NOT NULL THEN 1 END), 0) FROM pg_stat_subscription_stats WHERE apply_error_count > 0;")
-    echo "{{ item }}: total=$TOTAL disabled=$DISABLED apply_errors=$ERRORS"
-    [ "$DISABLED" = "0" ] && [ "$ERRORS" = "0" ]
-  register: step8_sub_health
-  loop: "{{ groups['db_nodes'] }}"
-  loop_control:
-    label: "{{ item }}"
-  run_once: true
-  changed_when: false
-  ignore_errors: true
-  when: topology in ['mm-ring', 'mm-triangle']
-
-- name: "Step 8.9: Display subscription health"
-  ansible.builtin.debug:
-    msg: "{{ item.item }}: {{ item.stdout | default('SKIPPED') }}"
-  loop: "{{ step8_sub_health.results | default([]) }}"
-  loop_control:
-    label: "{{ item.item }}"
-  run_once: true
-  when: topology in ['mm-ring', 'mm-triangle']
-
-- name: "Step 8.10: Final row count check across all nodes"
-  ansible.builtin.shell: |
-    NODE1_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[groups['db_nodes'][0]]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
-    THIS_COUNT=$(PGPASSWORD='{{ postgresql_superuser_password }}' psql -h {{ hostvars[item]['ansible_host'] }} -p {{ postgresql_port }} -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c "SELECT COUNT(*) FROM tce_users;")
-    echo "node1=$NODE1_COUNT {{ item }}=$THIS_COUNT"
-    [ "$NODE1_COUNT" = "$THIS_COUNT" ] && [ "$NODE1_COUNT" -gt 0 ]
-  register: step8_final_check
-  loop: "{{ groups['db_nodes'][1:] }}"
-  loop_control:
-    label: "{{ item }}"
-  run_once: true
-  changed_when: false
-  when: topology in ['mm-ring', 'mm-triangle']
-
-- name: "Step 8.10: Display final convergence status"
-  ansible.builtin.debug:
-    msg: "{{ item.item }}: {{ item.stdout | default('SKIPPED') }}"
-  loop: "{{ step8_final_check.results | default([]) }}"
-  loop_control:
-    label: "{{ item.item }}"
+- name: "pglogical seed: Verify final subscription status"
+  ansible.builtin.include_role:
+    name: pglogical_replication
+    tasks_from: verify.yml
   run_once: true
   when: topology in ['mm-ring', 'mm-triangle']

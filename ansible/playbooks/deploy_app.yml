@@ -5,7 +5,7 @@
 # Usage:
 #   ansible-playbook playbooks/deploy_app.yml --vault-password-file .vault-password
 
-- name: Base system setup on core node
+- name: "Base system setup on core node"
   hosts: core
   become: true
   vars_files:
@@ -14,7 +14,7 @@
     - common
   tags: [common]
 
-- name: Deploy HAProxy on core node
+- name: "Deploy HAProxy on core node"
   hosts: core
   become: true
   vars_files:
@@ -23,7 +23,7 @@
     - loadbalancer
   tags: [haproxy]
 
-- name: Deploy PgBouncer connection pooler
+- name: "Deploy PgBouncer connection pooler"
   hosts: core
   become: true
   vars_files:
@@ -32,7 +32,7 @@
     - pgbouncer
   tags: [pgbouncer]
 
-- name: Deploy TCExam application
+- name: "Deploy TCExam application"
   hosts: core
   become: true
   vars_files:

@@ -1,14 +1,27 @@
 # Prometheus configuration — managed by Ansible
 # Do not edit manually
+#
+# This is the file actually deployed (authoritative). Rendered by the monitoring_stack
+# role into {{ prometheus_config_dir }}/prometheus.yml on the monitoring node. The
+# top-level prometheus/prometheus.yml is a stale reference only.
+#
+# Scrape topology: DB nodes (node1/2/3) are scraped directly; the core node (TCExam +
+# HAProxy) is ALSO scraped directly (UFW opens 9100/9101). Pushgateway is a supplemental
+# push path for batch/cron metrics from the core, not the only path. The old "core is
+# push-only because of firewall" narrative no longer applies. See docs/adr/0008.
 
 global:
   scrape_interval: {{ prometheus_scrape_interval }}
   evaluation_interval: {{ prometheus_evaluation_interval }}
 
+# Memuat alert + recording rules yang sudah ter-deploy di direktori rules/.
+# (Lihat catatan deploy: copy rules via with_fileglob di role tasks/main.yml.)
 rule_files:
   - "{{ prometheus_config_dir }}/rules/*.yml"
 
 scrape_configs:
+  # node_exporter: system metrics (CPU/RAM/Disk/Network) DB nodes, port 9100.
+  # Hanya DB nodes di sini; core punya job terpisah (core_node_exporter).
   - job_name: 'node_exporter'
     static_configs:
       - targets:
@@ -16,6 +29,7 @@ scrape_configs:
           - '{{ node.fqdn }}:{{ node_exporter_port }}'
 {% endfor %}
 
+  # postgres_exporter: metrics PostgreSQL (koneksi, TPS, replication) DB nodes, port 9187.
   - job_name: 'postgres_exporter'
     static_configs:
       - targets:
@@ -23,6 +37,7 @@ scrape_configs:
           - '{{ node.fqdn }}:{{ postgres_exporter_port }}'
 {% endfor %}
 
+  # patroni: metrics HA/cluster-state (role primary/replica, failover) DB nodes, REST port 8008.
   - job_name: 'patroni'
     metrics_path: /metrics
     static_configs:
@@ -31,17 +46,21 @@ scrape_configs:
           - '{{ node.fqdn }}:{{ patroni_rest_port }}'
 {% endfor %}
 
+  # pushgateway: JALUR TAMBAHAN (push) untuk metrics batch/cron dari core, port 9091 (localhost).
+  # honor_labels=true agar label instance/job dari pusher tidak ditimpa Prometheus.
   - job_name: 'pushgateway'
     honor_labels: true
     static_configs:
       - targets:
           - '127.0.0.1:{{ pushgateway_port }}'
 
+  # core_node_exporter: system metrics core node, di-scrape LANGSUNG ke port 9100 (UFW core open).
   - job_name: 'core_node_exporter'
     static_configs:
       - targets:
           - 'core.{{ domain }}:{{ node_exporter_port }}'
 
+  # core_haproxy_exporter: metrics HAProxy (backend up/down, request rate) core, LANGSUNG ke port 9101.
   - job_name: 'core_haproxy_exporter'
     static_configs:
       - targets:

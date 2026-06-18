@@ -1,3 +1,8 @@
+# Custom postgres_exporter queries (di-scrape Prometheus dari tiap DB node).
+# Fokus: kesehatan & lag replikasi untuk membandingkan 4 topologi.
+
+# pg_replication_lag: lag replay standby dalam detik (jarak now() ke timestamp xact
+#   terakhir yang di-replay). 0 pada node yang tidak menerima WAL. Metrik utama RPO MS.
 pg_replication_lag:
   query: "SELECT CASE WHEN pg_last_wal_receive_lsn() IS NOT NULL THEN EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())) ELSE 0 END AS lag_seconds"
   master: true
@@ -6,6 +11,28 @@ pg_replication_lag:
         usage: "GAUGE"
         description: "Replication lag in seconds"
 
+# pg_replication_time_lag: dilihat dari sisi PRIMARY — write/flush/replay lag per
+#   standby (label per application_name). Memecah lag jadi 3 tahap untuk diagnosa
+#   bottleneck (jaringan vs disk flush vs apply) di topologi MS.
+pg_replication_time_lag:
+  query: "SELECT application_name, EXTRACT(EPOCH FROM COALESCE(write_lag, interval '0')) AS write_lag_seconds, EXTRACT(EPOCH FROM COALESCE(flush_lag, interval '0')) AS flush_lag_seconds, EXTRACT(EPOCH FROM COALESCE(replay_lag, interval '0')) AS replay_lag_seconds FROM pg_stat_replication WHERE application_name IS NOT NULL"
+  master: true
+  metrics:
+    - application_name:
+        usage: "LABEL"
+    - write_lag_seconds:
+        usage: "GAUGE"
+        description: "Write lag in seconds from primary"
+    - flush_lag_seconds:
+        usage: "GAUGE"
+        description: "Flush lag in seconds from primary"
+    - replay_lag_seconds:
+        usage: "GAUGE"
+        description: "Replay lag in seconds from primary"
+
+# pg_replication_slots: status tiap replication slot — active (1/0) + retained WAL
+#   bytes (jarak restart_lsn ke WAL terkini). Slot yatim/inactive menahan WAL dan bisa
+#   memenuhi disk; metrik ini mendeteksinya lebih awal.
 pg_replication_slots:
   query: "SELECT slot_name, slot_type, active::int, pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) AS lag_bytes FROM pg_replication_slots"
   master: true
@@ -19,6 +46,10 @@ pg_replication_slots:
     - lag_bytes:
         usage: "GAUGE"
 
+# pg_stat_subscription: progres subscriber logical replication NATIVE (received vs
+#   latest_end_lsn). CATATAN: mm-* memakai pglogical, yang TIDAK mengisi katalog ini,
+#   jadi query ini relevan terutama bila ada subscription native; metrik pglogical
+#   yang sebenarnya ada di blok pglogical_subscription_status di bawah.
 pg_stat_subscription:
   query: "SELECT subname, pid, received_lsn, latest_end_lsn FROM pg_stat_subscription WHERE subname IS NOT NULL"
   master: true
@@ -27,3 +58,21 @@ pg_stat_subscription:
         usage: "LABEL"
     - pid:
         usage: "GAUGE"
+{% if topology in ['mm-ring', 'mm-triangle'] %}
+
+# --- pglogical multi-master metrics (hanya topologi mm-*) ---
+# Status replikasi & jumlah resolusi konflik untuk membuktikan active-active.
+pglogical_subscription_status:
+  query: >-
+    SELECT count(*) FILTER (WHERE pid IS NOT NULL) AS active,
+           count(*) FILTER (WHERE pid IS NULL) AS inactive
+    FROM pglogical.local_sync_status
+  master: true
+  metrics:
+    - active:
+        usage: "GAUGE"
+        description: "Active pglogical sync workers on this node"
+    - inactive:
+        usage: "GAUGE"
+        description: "Inactive/pending pglogical sync workers"
+{% endif %}

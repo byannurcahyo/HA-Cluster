@@ -1,34 +1,34 @@
 ---
-# Handlers untuk Monitoring Stack
+# Handlers for the Monitoring Stack
 
-- name: Restart prometheus
+- name: "Restart prometheus"
   ansible.builtin.systemd:
     name: prometheus
     state: restarted
     daemon_reload: true
 
-- name: Reload prometheus
+- name: "Reload prometheus"
   ansible.builtin.systemd:
     name: prometheus
     state: reloaded
 
-- name: Restart pushgateway
+- name: "Restart pushgateway"
   ansible.builtin.systemd:
     name: pushgateway
     state: restarted
     daemon_reload: true
 
-- name: Restart grafana-server
+- name: "Restart grafana-server"
   ansible.builtin.systemd:
     name: grafana-server
     state: restarted
     daemon_reload: true
 
-- name: Reload nginx
+- name: "Reload nginx"
   ansible.builtin.systemd:
     name: nginx
     state: reloaded
 
-- name: systemd daemon reload
+- name: "systemd daemon reload"
   ansible.builtin.systemd:
     daemon_reload: true

@@ -1,16 +1,28 @@
+# ============================================================================
+# Recording rules — pre-compute metrik mahal jadi time-series siap pakai.
+# Recording rule = simpan hasil query agar dashboard/alert tinggal baca cepat.
+#
+# CATATAN DEPLOY: file ini ada di top-level prometheus/rules/ sebagai REFERENSI.
+# Role monitoring_stack menyalin recording rules via with_fileglob
+# "recording_rules/*.yml" (lihat tasks/main.yml) — nama direktori berbeda
+# (recording_rules vs rules) — jadi file ini TIDAK otomatis ter-deploy dari sini.
+# ============================================================================
 groups:
   - name: postgresql_recording_rules
     rules:
+      # Replication lag rata-rata per instance (detik) — dipakai panel lag & alert.
       - record: job:postgresql:replication_lag_seconds
         expr: avg by(instance) (pg_replication_lag_seconds)
 
   - name: node_recording_rules
     rules:
+      # CPU usage persen per instance (100 - idle%) — dipakai panel & alert CPU.
       - record: job:node:cpu_usage_percent
         expr: >
           100 - (avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)
 
   - name: haproxy_recording_rules
     rules:
+      # Request rate per backend HAProxy (req/s, window 5m) — dipakai panel throughput.
       - record: job:haproxy:request_rate
         expr: sum by(backend) (rate(haproxy_backend_http_requests_total[5m]))

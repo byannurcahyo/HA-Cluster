@@ -2,8 +2,8 @@
 # ============================================================================
 # Loadbalancer & Exporters Setup Tasks
 # ============================================================================
-# File ini menginstall HAProxy load balancer dan metrics exporters.
-# Urutan: HAProxy dulu, baru exporters (karena haproxy_exporter butuh HAProxy running)
+# This file installs the HAProxy load balancer and metrics exporters.
+# Order: HAProxy first, then exporters (haproxy_exporter needs HAProxy running)
 # ============================================================================
 
 # ============================================================================
@@ -62,8 +62,8 @@
 # ============================================================================
 # PART 2: Node Exporter (System Metrics)
 # ============================================================================
-# Node exporter expose system metrics (CPU, RAM, Disk, Network).
-# Di-install di SEMUA server (db nodes, core, monitoring).
+# Node exporter exposes system metrics (CPU, RAM, Disk, Network).
+# Installed on ALL servers (db nodes, core, monitoring).
 
 - name: "[node_exporter] Create node_exporter system user"
   ansible.builtin.user:
@@ -129,8 +129,8 @@
 # ============================================================================
 # PART 3: PostgreSQL Exporter (Database Metrics)
 # ============================================================================
-# Postgres exporter hanya di-install di database nodes.
-# Expose metrics seperti: query count, connection count, replication lag, dll.
+# Postgres exporter is only installed on database nodes.
+# Exposes metrics such as: query count, connection count, replication lag, etc.
 
 - name: "[postgres_exporter] Create postgres_exporter system user"
   ansible.builtin.user:
@@ -225,8 +225,8 @@
 # ============================================================================
 # PART 4: HAProxy Exporter (HAProxy Metrics)
 # ============================================================================
-# HAProxy exporter hanya di-install di core node (yang running HAProxy).
-# Expose metrics seperti: frontend/backend status, request rate, error rate, dll.
+# HAProxy exporter is only installed on the core node (which runs HAProxy).
+# Exposes metrics such as: frontend/backend status, request rate, error rate, etc.
 
 - name: "[haproxy_exporter] Download haproxy_exporter v{{ haproxy_exporter_version }}"
   ansible.builtin.get_url:
@@ -278,10 +278,10 @@
   tags: [loadbalancer, exporters, haproxy_exporter]
 
 # ============================================================================
-# PART 5: Push Metrics Script (untuk Core Server)
+# PART 5: Push Metrics Script (for the Core Server)
 # ============================================================================
-# Core server ada di belakang firewall, tidak bisa di-scrape langsung.
-# Solusi: Install script yang push metrics ke Pushgateway setiap menit via cron.
+# Pushgateway is a supplemental metrics path for the core node, which is also
+# scraped directly (UFW opens 9100/9101). See docs/adr/0008.
 
 - name: "[push_metrics] Template push metrics script"
   ansible.builtin.template:

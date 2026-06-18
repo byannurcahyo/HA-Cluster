@@ -1,3 +1,24 @@
+# ============================================================================
+# FILE REFERENSI — TIDAK DI-DEPLOY.
+# ============================================================================
+# File ini BUKAN config yang dipakai cluster. Yang benar-benar di-render &
+# di-deploy ke node monitoring adalah:
+#   ansible/roles/monitoring_stack/templates/prometheus.yml.j2  (SUMBER OTORITATIF)
+# Pakailah template role itu sebagai acuan; file ini hanya snapshot manual untuk
+# dokumentasi/eksperimen lokal dan sudah USANG terhadap template role.
+#
+# Perbedaan penting vs template yang di-deploy (jangan ikuti struktur di sini
+# sebagai kebenaran):
+#   - Template deploy memisah core menjadi job 'core_node_exporter' (9100) dan
+#     'core_haproxy_exporter' (9101); di file ini core 9100 ikut numpang di job
+#     'node_exporter' dan HAProxy ada di job 'haproxy_exporter'.
+#   - Template deploy punya job 'pushgateway' (127.0.0.1:9091, honor_labels=true)
+#     sebagai jalur tambahan push dari core; file ini TIDAK punya.
+#   - Catatan topologi: core di-scrape LANGSUNG (UFW core membuka 9100/9101),
+#     pushgateway hanya JALUR TAMBAHAN. Narasi lama "core push-only karena
+#     firewall" sudah tidak berlaku.
+# ============================================================================
+
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -5,10 +26,14 @@ global:
     cluster: 'pgcluster'
     environment: 'research'
 
+# Memuat alert + recording rules dari direktori rules/ (relatif ke config dir).
 rule_files:
   - 'rules/*.yml'
 
 scrape_configs:
+  # node_exporter: system metrics (CPU/RAM/Disk/Network), port 9100.
+  # Di file referensi ini core 9100 ikut di job ini; di template deploy core
+  # dipisah ke job 'core_node_exporter'.
   - job_name: 'node_exporter'
     static_configs:
       - targets:
@@ -17,6 +42,7 @@ scrape_configs:
           - 'node3.byannurcahyo.my.id:9100'
           - 'core.byannurcahyo.my.id:9100'
 
+  # postgres_exporter: metrics PostgreSQL DB nodes, port 9187.
   - job_name: 'postgres_exporter'
     static_configs:
       - targets:
@@ -24,11 +50,14 @@ scrape_configs:
           - 'node2.byannurcahyo.my.id:9187'
           - 'node3.byannurcahyo.my.id:9187'
 
+  # haproxy_exporter: metrics HAProxy core, port 9101 (di-scrape langsung).
+  # Di template deploy job ini bernama 'core_haproxy_exporter'.
   - job_name: 'haproxy_exporter'
     static_configs:
       - targets:
           - 'core.byannurcahyo.my.id:9101'
 
+  # patroni: metrics HA/cluster-state DB nodes, REST port 8008.
   - job_name: 'patroni'
     metrics_path: /metrics
     static_configs:

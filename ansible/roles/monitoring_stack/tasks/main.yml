@@ -2,11 +2,10 @@
 # ============================================================================
 # Monitoring Stack Setup Tasks
 # ============================================================================
-# File ini menginstall full monitoring stack untuk cluster PostgreSQL HA.
-# Urutan instalasi: Prometheus -> Pushgateway -> Grafana -> Nginx
+# This file installs the full monitoring stack for the PostgreSQL HA cluster.
+# Install order: Prometheus -> Pushgateway -> Grafana -> Nginx
 #
-# Catatan: Saya sempat install Grafana dulu, tapi error karena Grafana
-# datasource provisioning butuh Prometheus sudah running. Jadi urutannya penting.
+# Install order matters: Grafana datasource provisioning requires Prometheus running first.
 # ============================================================================
 
 # ============================================================================
@@ -200,7 +199,8 @@
 # ============================================================================
 # PART 2: Pushgateway - Metrics Gateway for Batch Jobs
 # ============================================================================
-# Pushgateway accept metrics dari core server yang tidak bisa di-scrape langsung
+# Pushgateway is a supplemental push path for the core node (also scraped directly —
+# UFW opens 9100/9101). See docs/adr/0008.
 
 - name: "[pushgateway] Create pushgateway user"
   user:
@@ -402,7 +402,7 @@
   tags: [monitoring, grafana]
 
 # ============================================================================
-# PART 4: Nginx - Reverse Proxy untuk Web Access
+# PART 4: Nginx - Reverse Proxy for Web Access
 # ============================================================================
 
 - name: "[nginx] Install Nginx"
