@@ -12,12 +12,12 @@
 #   4. Patroni cluster manager (sequential — node1 bootstraps first)
 #   5. Topology-specific replication configuration
 
-- name: Validate topology variable
+- name: "Validate topology variable"
   hosts: localhost
   connection: local
   gather_facts: false
   tasks:
-    - name: Ensure topology is valid
+    - name: "Ensure topology is valid"
       ansible.builtin.assert:
         that:
           - topology is defined
@@ -28,7 +28,7 @@
         success_msg: "Deploying with topology: {{ topology }}"
       tags: [always]
 
-- name: Base system setup on all DB nodes
+- name: "Base system setup on all DB nodes"
   hosts: db_nodes
   become: true
   vars_files:
@@ -37,7 +37,7 @@
     - common
   tags: [common]
 
-- name: Deploy etcd cluster
+- name: "Deploy etcd cluster"
   hosts: db_nodes
   become: true
   vars_files:
@@ -46,7 +46,7 @@
     - etcd
   tags: [etcd]
 
-- name: Install PostgreSQL
+- name: "Install PostgreSQL"
   hosts: db_nodes
   become: true
   vars_files:
@@ -55,7 +55,7 @@
     - postgresql
   tags: [postgresql]
 
-- name: Deploy Patroni cluster manager
+- name: "Deploy Patroni cluster manager"
   hosts: db_nodes
   become: true
   serial: 1
@@ -66,7 +66,7 @@
     - patroni
   tags: [patroni]
 
-- name: Configure streaming replication (MS topologies)
+- name: "Configure streaming replication (MS topologies)"
   hosts: db_nodes
   become: true
   vars_files:
@@ -76,7 +76,11 @@
       when: topology in ['ms-ring', 'ms-triangle']
   tags: [replication, streaming]
 
-- name: Configure logical replication (MM topologies)
+# --- DEPRECATED (use deploy.yml) ---
+# This playbook is stale: its plays reference the etcd/postgresql/patroni roles
+# (merged into `database_cluster`) and the removed `logical_replication` role (now
+# `pglogical_replication`). Use deploy.yml as the deployment entry point.
+- name: "Configure logical replication (MM topologies)"
   hosts: db_nodes
   become: true
   vars_files:

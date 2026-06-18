@@ -1,0 +1,47 @@
+---
+# pglogical_replication/tasks/mm_triangle.yml
+#
+# Full-mesh ACTIVE-ACTIVE: each node subscribes DIRECTLY from the other 2 nodes
+# (6 subscriptions). forward_origins='{}' => no relay (direct hub); pglogical
+# prevents duplicate-apply via origin-tracking.
+#   Write node1 -> directly to node2 & node3
+#   Write node2 -> directly to node1 & node3
+#   Write node3 -> directly to node1 & node2
+
+- name: "pglogical(triangle): Define 6 full-mesh subscriptions"
+  ansible.builtin.set_fact:
+    pglogical_subscriptions:
+      - subscriber: "{{ groups['db_nodes'][0] }}"
+        provider_name: "{{ groups['db_nodes'][1] }}"
+        provider_fqdn: "{{ node_fqdns[groups['db_nodes'][1]] }}"
+        sub_name: "sub_{{ groups['db_nodes'][0] }}_from_{{ groups['db_nodes'][1] }}"
+        forward_origins: "{{ pglogical_forward_origins_meshed }}"
+      - subscriber: "{{ groups['db_nodes'][0] }}"
+        provider_name: "{{ groups['db_nodes'][2] }}"
+        provider_fqdn: "{{ node_fqdns[groups['db_nodes'][2]] }}"
+        sub_name: "sub_{{ groups['db_nodes'][0] }}_from_{{ groups['db_nodes'][2] }}"
+        forward_origins: "{{ pglogical_forward_origins_meshed }}"
+      - subscriber: "{{ groups['db_nodes'][1] }}"
+        provider_name: "{{ groups['db_nodes'][0] }}"
+        provider_fqdn: "{{ node_fqdns[groups['db_nodes'][0]] }}"
+        sub_name: "sub_{{ groups['db_nodes'][1] }}_from_{{ groups['db_nodes'][0] }}"
+        forward_origins: "{{ pglogical_forward_origins_meshed }}"
+      - subscriber: "{{ groups['db_nodes'][1] }}"
+        provider_name: "{{ groups['db_nodes'][2] }}"
+        provider_fqdn: "{{ node_fqdns[groups['db_nodes'][2]] }}"
+        sub_name: "sub_{{ groups['db_nodes'][1] }}_from_{{ groups['db_nodes'][2] }}"
+        forward_origins: "{{ pglogical_forward_origins_meshed }}"
+      - subscriber: "{{ groups['db_nodes'][2] }}"
+        provider_name: "{{ groups['db_nodes'][0] }}"
+        provider_fqdn: "{{ node_fqdns[groups['db_nodes'][0]] }}"
+        sub_name: "sub_{{ groups['db_nodes'][2] }}_from_{{ groups['db_nodes'][0] }}"
+        forward_origins: "{{ pglogical_forward_origins_meshed }}"
+      - subscriber: "{{ groups['db_nodes'][2] }}"
+        provider_name: "{{ groups['db_nodes'][1] }}"
+        provider_fqdn: "{{ node_fqdns[groups['db_nodes'][1]] }}"
+        sub_name: "sub_{{ groups['db_nodes'][2] }}_from_{{ groups['db_nodes'][1] }}"
+        forward_origins: "{{ pglogical_forward_origins_meshed }}"
+  run_once: true
+
+- name: "pglogical(triangle): Create full-mesh subscriptions"
+  ansible.builtin.include_tasks: _create_subscriptions.yml

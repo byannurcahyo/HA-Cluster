@@ -1,0 +1,51 @@
+---
+# pglogical_replication/tasks/_create_subscriptions.yml
+#
+# Helper: create the list of subscriptions from the var `pglogical_subscriptions`
+# (set by mm_triangle.yml / mm_ring.yml). Each item:
+#   { subscriber, provider_name, provider_fqdn, sub_name, forward_origins }
+
+- name: "pglogical: Render subscription SQL"
+  ansible.builtin.template:
+    src: create_subscription.sql.j2
+    dest: "/tmp/pglogical_sub_{{ item.sub_name }}.sql"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  become: true
+  vars:
+    sub_name: "{{ item.sub_name }}"
+    provider_name: "{{ item.provider_name }}"
+    provider_fqdn: "{{ item.provider_fqdn }}"
+    forward_origins: "{{ item.forward_origins }}"
+    sync_data: "{{ pglogical_sync_data | default(false) }}"
+  delegate_to: "{{ item.subscriber }}"
+  loop: "{{ pglogical_subscriptions }}"
+  loop_control:
+    label: "{{ item.sub_name }}"
+  run_once: true
+
+- name: "pglogical: Run subscription SQL on the subscriber"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }}
+    --set ON_ERROR_STOP=1 -f /tmp/pglogical_sub_{{ item.sub_name }}.sql
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item.subscriber }}"
+  register: _pglogical_sub_result
+  changed_when: "'sub_create' in _pglogical_sub_result.stdout"
+  loop: "{{ pglogical_subscriptions }}"
+  loop_control:
+    label: "{{ item.sub_name }}"
+  run_once: true
+
+- name: "pglogical: Remove subscription SQL file"
+  ansible.builtin.file:
+    path: "/tmp/pglogical_sub_{{ item.sub_name }}.sql"
+    state: absent
+  become: true
+  delegate_to: "{{ item.subscriber }}"
+  loop: "{{ pglogical_subscriptions }}"
+  loop_control:
+    label: "{{ item.sub_name }}"
+  run_once: true

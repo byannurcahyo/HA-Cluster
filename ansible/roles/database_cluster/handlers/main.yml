@@ -1,28 +1,28 @@
 ---
 # ============================================================================
-# Handlers untuk Database Cluster Role
+# Handlers for the Database Cluster Role
 # ============================================================================
-# Handlers dipanggil saat ada perubahan config yang memerlukan restart service
+# Handlers are invoked when a config change requires a service restart.
 
-# Handler untuk etcd
-# Restart etcd jika ada perubahan pada config atau binary
-- name: Restart etcd
+# etcd handler
+# Restart etcd on config or binary changes.
+- name: "Restart etcd"
   ansible.builtin.systemd:
     name: etcd
     state: restarted
     daemon_reload: true
 
-# Handler untuk Patroni
-# PERHATIAN: Restart Patroni akan restart PostgreSQL di node ini!
-# Di production, sebaiknya pakai 'patronictl restart' untuk rolling restart
-# yang lebih aman. Tapi untuk learning/development, restart langsung OK.
-- name: Restart patroni
+# Patroni handler
+# WARNING: restarting Patroni restarts PostgreSQL on this node!
+# In production, prefer 'patronictl restart' for a safer rolling restart.
+# For learning/development, a direct restart is fine.
+- name: "Restart patroni"
   ansible.builtin.systemd:
     name: patroni
     state: restarted
 
-# Reload Patroni tanpa restart (untuk perubahan config yang tidak memerlukan restart)
-- name: Reload patroni
+# Reload Patroni without restart (for config changes that do not require a restart)
+- name: "Reload patroni"
   ansible.builtin.uri:
     url: "http://{{ ansible_host }}:{{ patroni_rest_port }}/reload"
     method: POST

@@ -4,6 +4,13 @@
 # Transitions the multi-master topology between single-writer (stabilization)
 # and multi-writer (true MM) operating modes.
 #
+# ⚠️ NOT YET FULLY PGLOGICAL-AWARE (follow-up). Pre-flight/verification in this playbook
+#    still relies on native logical replication (pg_subscription / pg_stat_subscription),
+#    while mm-* now uses pglogical. The HAProxy parts (roundrobin vs pin node1) &
+#    sequence sharding are correct. To toggle mode on a pglogical cluster, update the
+#    pre-flight to pglogical.show_subscription_status() (see roles/pglogical_replication/tasks/verify.yml)
+#    and replace the distribution check with scripts/failover/verify_multiwriter.py.
+#
 # Usage:
 #   ansible-playbook playbooks/switch_mm_mode.yml \
 #     -e "topology=mm-ring mm_write_mode=multi-writer" \
@@ -13,31 +20,31 @@
 #     -e "topology=mm-triangle mm_write_mode=single-writer" \
 #     --vault-password-file .vault-password
 
-- name: Validate parameters
+- name: "Validate parameters"
   hosts: localhost
   connection: local
   gather_facts: false
   tasks:
-    - name: Assert MM topology
+    - name: "Assert MM topology"
       ansible.builtin.assert:
         that:
           - topology is defined
           - topology in ['mm-ring', 'mm-triangle']
         fail_msg: "switch_mm_mode only supports mm-ring and mm-triangle topologies. Got: {{ topology | default('undefined') }}"
 
-    - name: Assert valid mm_write_mode
+    - name: "Assert valid mm_write_mode"
       ansible.builtin.assert:
         that:
           - mm_write_mode is defined
           - mm_write_mode in valid_mm_write_modes
         fail_msg: "Invalid mm_write_mode '{{ mm_write_mode }}'. Valid: {{ valid_mm_write_modes | join(', ') }}"
 
-    - name: Announce mode switch
+    - name: "Announce mode switch"
       ansible.builtin.debug:
         msg: >-
           Switching {{ topology }} from current mode to {{ mm_write_mode }}.
 
-- name: Pre-flight validation
+- name: "Pre-flight validation"
   hosts: db_nodes
   become: true
   vars_files:
@@ -53,6 +60,13 @@
       delay: 5
       until: _preflight_patroni_health.status == 200
 
+    # pglogical context: the query below uses the NATIVE logical replication catalogs
+    # (pg_stat_subscription / pg_subscription). mm-* is now driven by pglogical,
+    # which does NOT populate these native catalogs → this check is effectively a no-op
+    # on a pglogical cluster (subname is not prefixed with 'sub_' in native catalogs).
+    # For correct pglogical subscription validation use pglogical.show_subscription_status()
+    # (see roles/pglogical_replication/tasks/verify.yml). The query is LEFT AS-IS in
+    # Phase 1C (only comments were added, not logic).
     - name: "Pre-flight: Check replication subscriptions are active on {{ inventory_hostname }}"
       ansible.builtin.shell: |
         psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
@@ -179,6 +193,11 @@
       ansible.builtin.debug:
         msg: "Pre-flight validation passed on {{ inventory_hostname }} — cluster is healthy for mode switch."
 
+    # pglogical context: this rollback lag check also reads native pg_stat_subscription
+    # (see the pre-flight note above) → on a pglogical cluster the result is empty and
+    # the lag check effectively passes without actually measuring lag. For accurate
+    # pglogical lag refer to roles/pglogical_replication/tasks/verify.yml +
+    # scripts/failover/verify_multiwriter.py. The query is LEFT AS-IS (comment only).
     - name: "Rollback safety: Check replication lag on node1 (subscriptions from node2/node3)"
       ansible.builtin.shell: |
         psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
@@ -265,6 +284,10 @@
         fi
         local_counts="{{ _rollback_node_rows.stdout }}"
         mismatches=""
+        # /bin/sh (dash) does not support here-string `<<<`; use a temp file for portability
+        # and keep the mismatches variable in the main shell (not a pipe subshell).
+        _rcf=$(mktemp 2>/dev/null || echo "/tmp/_rc_$$.txt")
+        printf '%s\n' "$ref_counts" > "$_rcf"
         while IFS= read -r ref_line; do
           [ -z "$ref_line" ] && continue
           table=$(echo "$ref_line" | cut -d'|' -f1)
@@ -273,7 +296,8 @@
           if [ -n "$loc" ] && [ "$ref" -lt "$loc" ] 2>/dev/null; then
             mismatches="$mismatches $table(node1=$ref,{{ inventory_hostname }}=$loc)"
           fi
-        done <<< "$ref_counts"
+        done < "$_rcf"
+        rm -f "$_rcf"
         if [ -z "$mismatches" ]; then
           echo "OK: node1 has all data from {{ inventory_hostname }}"
         else
@@ -317,13 +341,13 @@
       run_once: true
       when: mm_write_mode == 'single-writer'
 
-- name: Update topology metric script with new mode
+- name: "Update topology metric script with new mode"
   hosts: db_nodes
   become: true
   vars_files:
     - ../vault/secrets.yml
   tasks:
-    - name: Update topology metric to reflect new write mode
+    - name: "Update topology metric to reflect new write mode"
       ansible.builtin.shell: |
         curl -s --connect-timeout 3 -X POST \
           -H "Content-Type: text/plain" \
@@ -333,24 +357,24 @@
       ignore_errors: true
       tags: [metrics]
 
-- name: Re-deploy HAProxy and PgBouncer with new write mode
+- name: "Re-deploy HAProxy and PgBouncer with new write mode"
   hosts: core
   become: true
   vars_files:
     - ../vault/secrets.yml
   handlers:
-    - name: Restart HAProxy
+    - name: "Restart HAProxy"
       ansible.builtin.systemd:
         name: haproxy
         state: restarted
       become: true
-    - name: Restart PgBouncer
+    - name: "Restart PgBouncer"
       ansible.builtin.systemd:
         name: pgbouncer
         state: restarted
       become: true
   tasks:
-    - name: Re-template HAProxy configuration with new mm_write_mode
+    - name: "Re-template HAProxy configuration with new mm_write_mode"
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../roles/loadbalancer/templates/haproxy.cfg.j2"
         dest: /etc/haproxy/haproxy.cfg
@@ -360,47 +384,39 @@
       become: true
       notify: Restart HAProxy
 
-    - name: Validate HAProxy config
+    - name: "Validate HAProxy config"
       ansible.builtin.command:
         cmd: haproxy -c -f /etc/haproxy/haproxy.cfg
       become: true
       changed_when: false
 
-    - name: Flush handlers (restart HAProxy)
+    - name: "Flush handlers (restart HAProxy)"
       ansible.builtin.meta: flush_handlers
 
-    - name: Load PgBouncer role defaults
-      ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../roles/pgbouncer/defaults/main.yml"
+    - name: "Re-deploy PgBouncer via role (group_vars precedence correct, pool_mode session for MM)"
+      # Important: USE include_role (NOT include_vars defaults + manual template).
+      # include_vars defaults take precedence > group_vars -> override pool_mode=session
+      # with transaction (role default) -> breaks MM (session race). Role defaults <
+      # group_vars, so include_role lets pool_mode from group_vars (session for MM)
+      # win + pgbouncer_databases (role default) remain available.
+      ansible.builtin.include_role:
+        name: pgbouncer
 
-    - name: Re-template PgBouncer configuration with new pool_mode
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../roles/pgbouncer/templates/pgbouncer.ini.j2"
-        dest: /etc/pgbouncer/pgbouncer.ini
-        owner: postgres
-        group: postgres
-        mode: "0640"
-      become: true
-      notify: Restart PgBouncer
-
-    - name: Flush handlers (restart PgBouncer)
-      ansible.builtin.meta: flush_handlers
-
-    - name: Verify PgBouncer is running
+    - name: "Verify PgBouncer is running"
       ansible.builtin.wait_for:
         host: "{{ pgbouncer_listen_addr }}"
         port: "{{ pgbouncer_listen_port }}"
         timeout: 30
       become: true
 
-- name: Apply / revert sequence sharding
+- name: "Apply / revert sequence sharding"
   hosts: db_nodes
   become: true
   serial: 1
   vars_files:
     - ../vault/secrets.yml
   tasks:
-    - name: Get node index for sequence sharding
+    - name: "Get node index for sequence sharding"
       ansible.builtin.set_fact:
         node_index: >-
           {% for node in db_node_list -%}
@@ -410,9 +426,9 @@
           {%- endfor %}
         total_nodes: "{{ groups['db_nodes'] | length }}"
 
-    - name: Render sequence sharding SQL
+    - name: "Render sequence sharding SQL"
       ansible.builtin.template:
-        src: "{{ playbook_dir }}/../roles/logical_replication/templates/sequence_sharding.sql.j2"
+        src: "{{ playbook_dir }}/../roles/pglogical_replication/templates/sequence_sharding.sql.j2"
         dest: "/tmp/sequence_sharding_{{ inventory_hostname }}.sql"
         owner: postgres
         group: postgres
@@ -424,26 +440,26 @@
         total_nodes: "{{ total_nodes }}"
         _seq_mm_write_mode: "{{ mm_write_mode | default('single-writer') }}"
 
-    - name: Execute sequence sharding SQL
+    - name: "Execute sequence sharding SQL"
       ansible.builtin.shell: |
         psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} --set ON_ERROR_STOP=1 -f /tmp/sequence_sharding_{{ inventory_hostname }}.sql
       become: true
       become_user: postgres
       changed_when: false
 
-    - name: Clean up SQL file
+    - name: "Clean up SQL file"
       ansible.builtin.file:
         path: "/tmp/sequence_sharding_{{ inventory_hostname }}.sql"
         state: absent
       become: true
 
-- name: Verify cluster health after mode switch
+- name: "Verify cluster health after mode switch"
   hosts: db_nodes
   become: true
   vars_files:
     - ../vault/secrets.yml
   tasks:
-    - name: Verify Patroni health
+    - name: "Verify Patroni health"
       ansible.builtin.uri:
         url: "http://127.0.0.1:{{ patroni_rest_port }}/health"
         method: GET
@@ -453,7 +469,7 @@
       delay: 5
       until: health_result.status == 200
 
-- name: Post-switch verification
+- name: "Post-switch verification"
   hosts: db_nodes
   become: true
   vars_files:
@@ -566,6 +582,9 @@
         success_msg: "All sequences have INCREMENT 3 on {{ inventory_hostname }}"
       when: mm_write_mode == 'multi-writer'
 
+    # pglogical context: this re-check also goes via native pg_stat_subscription (see the
+    # pre-flight note) → no-op on a pglogical cluster. Correct pglogical subscription checks
+    # live in roles/pglogical_replication/tasks/verify.yml (pglogical.show_subscription_status()).
     - name: "Post-switch: Re-check subscription health on {{ inventory_hostname }}"
       ansible.builtin.shell: |
         psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
@@ -592,12 +611,12 @@
           Post-switch verification passed on {{ inventory_hostname }}
           (mode={{ mm_write_mode }})
 
-- name: Display mode switch result
+- name: "Display mode switch result"
   hosts: localhost
   connection: local
   gather_facts: false
   tasks:
-    - name: Show final state
+    - name: "Show final state"
       ansible.builtin.debug:
         msg:
           - "==========================================="

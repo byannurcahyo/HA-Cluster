@@ -13,8 +13,22 @@ initial-cluster: '{% for node in db_node_list %}{{ node.name }}=http://{{ node.f
 initial-cluster-token: '{{ etcd_cluster_token }}'
 initial-cluster-state: '{{ etcd_initial_cluster_state | default("new") }}'
 
+# --- Raft timing ---
+# heartbeat-interval (ms): interval leader mengirim heartbeat ke follower. Patokan
+#   etcd: set ~1x RTT antar-node. Default 100ms cocok untuk node satu region.
+# election-timeout (ms): waktu tunggu follower sebelum memicu pemilihan leader baru
+#   bila heartbeat hilang. Wajib >= 5x heartbeat-interval (rekomendasi etcd) agar
+#   leader stabil tidak ter-flap saat ada jitter jaringan. 1000ms = 10x heartbeat.
 heartbeat-interval: {{ etcd_heartbeat_interval | default(100) }}
 election-timeout: {{ etcd_election_timeout | default(1000) }}
+# --- History compaction ---
+# auto-compaction-mode=periodic + retention="1h": pangkas otomatis revisi key lama
+#   tiap jam agar backend tidak membengkak (Patroni menulis DCS sangat sering).
+#   Tanpa ini, riwayat MVCC tumbuh tak terbatas dan bisa menyentuh quota di bawah.
+auto-compaction-mode: periodic
 auto-compaction-retention: "1h"
+# snapshot-count: jumlah entri Raft sebelum etcd menulis snapshot & memangkas WAL.
 snapshot-count: {{ etcd_snapshot_count | default(10000) }}
+# quota-backend-bytes: batas ukuran backend (default 2GiB). Bila terlampaui, cluster
+#   masuk mode alarm (read-only) — compaction di atas menjaga agar tak tercapai.
 quota-backend-bytes: {{ etcd_quota_backend_bytes | default(2147483648) }}

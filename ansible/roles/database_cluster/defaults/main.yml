@@ -1,51 +1,44 @@
 ---
 # ============================================================================
-# Default Variables untuk Database Cluster Role
+# Database Cluster Role Defaults
 # ============================================================================
-# Role ini menggabungkan instalasi dan konfigurasi:
-#   1. etcd - Distributed key-value store untuk cluster coordination
-#   2. PostgreSQL 17 - Database server
-#   3. Patroni - High Availability manager untuk PostgreSQL
-#
-# Catatan Pembelajaran:
-# Awalnya saya membuat role terpisah untuk setiap komponen (etcd, postgresql, patroni)
-# karena mengikuti best practice "separation of concerns". Namun untuk skripsi ini,
-# saya menggabungkannya karena ketiga komponen ini SELALU diinstall bersamaan
-# dan saling bergantung satu sama lain:
-# - etcd menyimpan state cluster Patroni
-# - Patroni mengelola lifecycle PostgreSQL
-# - PostgreSQL adalah database yang sebenarnya
-# ============================================================================
+# Defaults for etcd, PostgreSQL 17, and Patroni. These components are bundled
+# into a single role because they are co-deployed and tightly coupled on every
+# DB node: etcd stores Patroni cluster state, Patroni manages the PostgreSQL
+# lifecycle, and PostgreSQL is the datastore itself.
 
 # --- etcd Configuration ---
-# etcd adalah distributed key-value store yang digunakan untuk menyimpan
-# metadata cluster seperti siapa yang jadi leader, konfigurasi, dll.
+# Distributed key-value store holding Patroni cluster state (leader, config).
 etcd_version: "3.5.17"
 etcd_download_url: "https://github.com/etcd-io/etcd/releases/download/v{{ etcd_version }}/etcd-v{{ etcd_version }}-linux-amd64.tar.gz"
 
 # --- PostgreSQL Configuration ---
-# PostgreSQL 17 diinstall dari repository PGDG (PostgreSQL Global Development Group)
-# bukan dari repository Ubuntu default karena versi di Ubuntu biasanya outdated
+# Installed from the PGDG apt repo to get upstream PG17 rather than the older
+# Ubuntu-shipped release.
 postgresql_apt_key_url: "https://www.postgresql.org/media/keys/ACCC4CF8.asc"
 postgresql_apt_repo: "deb http://apt.postgresql.org/pub/repos/apt {{ ansible_distribution_release }}-pgdg main"
 
+# --- pglogical Multi-Master Extension ---
+# Provides active-active multi-master with last_update_wins conflict resolution
+# for mm-* topologies. Pure PGDG apt extension (no patched PostgreSQL, unlike
+# Spock/pgEdge). Loaded only when shared_preload_libraries='pglogical', which is
+# set per-topology in patroni.yml.j2. See docs/adr/0001-pglogical-mm-engine.md.
+pglogical_package: "postgresql-{{ postgresql_version }}-pglogical"
+
 # --- Patroni Configuration ---
-# Patroni adalah tool untuk membuat PostgreSQL menjadi highly available
-# Patroni akan mengatur automatic failover, monitoring, dll.
+# Patroni provides automatic failover, leader election, and health checking.
 patroni_config_dir: "/etc/patroni"
 patroni_log_dir: "/var/log/patroni"
 patroni_venv_dir: "/opt/patroni"
 
-# REST API tuning: meningkatkan backlog queue untuk handle burst health checks
-# dari HAProxy. Setiap backend HAProxy melakukan health check setiap detik,
-# jadi dengan 3 node dan 2 backend (read+write), ada 6 request per detik per node.
-# Queue size 64 cukup untuk handle burst tanpa drop connection.
+# REST API backlog sized for HAProxy health-check bursts (two backends x 3 nodes
+# at 1 check/s can spike connect() calls).
 patroni_rest_request_queue_size: 64
 
-# Dependencies untuk instalasi Patroni via pip
+# Build dependencies for installing Patroni via pip.
 patroni_packages:
   - python3-pip
   - python3-dev
   - python3-venv
-  - python3-psycopg2  # Python PostgreSQL adapter
-  - libpq-dev  # PostgreSQL C library headers
+  - python3-psycopg2
+  - libpq-dev

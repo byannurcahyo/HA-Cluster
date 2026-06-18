@@ -1,0 +1,17 @@
+-- pglogical node bootstrap untuk {{ node_name }}
+-- Idempotent: extension + create_node hanya jika belum ada.
+
+CREATE EXTENSION IF NOT EXISTS pglogical;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pglogical.node WHERE node_name = '{{ node_name }}') THEN
+    PERFORM pglogical.create_node(
+      node_name := '{{ node_name }}',
+      dsn := 'host={{ node_fqdns[node_name] }} port={{ postgresql_port }} dbname={{ tcexam_db_name }} user={{ postgresql_superuser }} password={{ postgresql_superuser_password }}'
+    );
+    RAISE NOTICE 'pglogical node % created', '{{ node_name }}';
+  ELSE
+    RAISE NOTICE 'pglogical node % already exists', '{{ node_name }}';
+  END IF;
+END $$;

@@ -4,18 +4,18 @@
 # Verifies and monitors Patroni-managed streaming replication
 # for ms-ring (cascade) and ms-triangle (fan-out) topologies.
 
-- name: Skip streaming replication for non-MS topologies
+- name: "Skip streaming replication for non-MS topologies"
   ansible.builtin.debug:
     msg: "Skipping streaming_replication role — topology {{ topology }} is not MS"
   when: topology not in ['ms-ring', 'ms-triangle']
 
-- name: Verify streaming replication setup
+- name: "Verify streaming replication setup"
   when: topology in ['ms-ring', 'ms-triangle']
   block:
     # -------------------------------------------------------------------------
     # 1. Wait for all Patroni nodes to be healthy
     # -------------------------------------------------------------------------
-    - name: Wait for Patroni REST API to be up on all nodes
+    - name: "Wait for Patroni REST API to be up on all nodes"
       ansible.builtin.uri:
         url: "http://{{ hostvars[item]['ansible_host'] }}:{{ patroni_rest_port }}/patroni"
         method: GET
@@ -30,7 +30,7 @@
         label: "{{ item }}"
       tags: [verify]
 
-    - name: Wait for Patroni cluster to elect a primary
+    - name: "Wait for Patroni cluster to elect a primary"
       ansible.builtin.command: patronictl -c /etc/patroni/patroni.yml list
       register: primary_check_wait
       changed_when: false
@@ -44,7 +44,7 @@
     # -------------------------------------------------------------------------
     # 2. Identify the current primary node
     # -------------------------------------------------------------------------
-    - name: Check which node is primary
+    - name: "Check which node is primary"
       ansible.builtin.uri:
         url: "http://{{ hostvars[item]['ansible_host'] }}:{{ patroni_rest_port }}/primary"
         method: GET
@@ -56,7 +56,7 @@
         label: "{{ item }}"
       tags: [verify]
 
-    - name: Set primary node fact
+    - name: "Set primary node fact"
       ansible.builtin.set_fact:
         primary_node: "{{ item.item }}"
         primary_host: "{{ hostvars[item.item]['ansible_host'] }}"
@@ -66,7 +66,7 @@
         label: "{{ item.item }}"
       tags: [verify]
 
-    - name: Display identified primary
+    - name: "Display identified primary"
       ansible.builtin.debug:
         msg: "Primary node: {{ primary_node | default('unknown') }} ({{ primary_host | default('unknown') }})"
       when: primary_node is defined
@@ -75,7 +75,7 @@
     # -------------------------------------------------------------------------
     # 3. Verify replication status on the primary
     # -------------------------------------------------------------------------
-    - name: Query pg_stat_replication on primary
+    - name: "Query pg_stat_replication on primary"
       ansible.builtin.shell: |
         psql -U {{ postgresql_superuser }} -d postgres -t -A -F '|' -c \
           "SELECT client_addr, application_name, state, sync_state, sent_lsn, write_lsn, flush_lsn, replay_lsn
@@ -89,7 +89,7 @@
       when: primary_node is defined
       tags: [verify]
 
-    - name: Display primary replication status
+    - name: "Display primary replication status"
       ansible.builtin.debug:
         msg: "{{ primary_replication_status.stdout_lines }}"
       tags: [verify]
@@ -222,7 +222,7 @@
     # -------------------------------------------------------------------------
     # 6. Log replication lag for each replica
     # -------------------------------------------------------------------------
-    - name: Query replication lag on primary
+    - name: "Query replication lag on primary"
       ansible.builtin.shell: |
         psql -U {{ postgresql_superuser }} -d postgres -t -A -F '|' -c \
           "SELECT application_name,
@@ -245,7 +245,7 @@
       when: primary_node is defined
       tags: [verify]
 
-    - name: Display replication lag for all replicas
+    - name: "Display replication lag for all replicas"
       ansible.builtin.debug:
         msg: |
           Replication lag report (from primary {{ primary_node | default('unknown') }}):

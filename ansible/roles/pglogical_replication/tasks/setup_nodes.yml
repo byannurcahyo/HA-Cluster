@@ -1,0 +1,76 @@
+---
+# pglogical_replication/tasks/setup_nodes.yml
+#
+# Pada SETIAP db node: pastикan node running sebagai primary (per-node Patroni
+# scope), buat extension pglogical, dan daftarkan pglogical node.
+
+- name: "pglogical: Tunggu semua node report sebagai primary"
+  ansible.builtin.uri:
+    url: "http://{{ hostvars[item]['ansible_host'] }}:{{ patroni_rest_port }}/primary"
+    method: GET
+    status_code: 200
+  register: _pglogical_primary_check
+  until: _pglogical_primary_check.status == 200
+  retries: "{{ patroni_health_check_retries }}"
+  delay: "{{ patroni_health_check_delay }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "pglogical: Render SQL bootstrap node per DB node"
+  ansible.builtin.template:
+    src: setup_node.sql.j2
+    dest: "/tmp/pglogical_setup_{{ item }}.sql"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  become: true
+  vars:
+    node_name: "{{ item }}"
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "pglogical: Jalankan SQL bootstrap node per DB node"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }}
+    --set ON_ERROR_STOP=1 -f /tmp/pglogical_setup_{{ item }}.sql
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: _pglogical_node_result
+  changed_when: "'created' in _pglogical_node_result.stdout"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "pglogical: Hapus file SQL bootstrap"
+  ansible.builtin.file:
+    path: "/tmp/pglogical_setup_{{ item }}.sql"
+    state: absent
+  become: true
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "pglogical: Tampilkan node terdaftar"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A
+    -c "SELECT node_name FROM pglogical.node ORDER BY node_name;"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ groups['db_nodes'][0] }}"
+  register: _pglogical_nodes
+  changed_when: false
+  run_once: true
+
+- name: "pglogical: Ringkasan node pglogical"
+  ansible.builtin.debug:
+    msg: "pglogical nodes terdaftar: {{ _pglogical_nodes.stdout_lines | default([]) | join(', ') }}"
+  run_once: true

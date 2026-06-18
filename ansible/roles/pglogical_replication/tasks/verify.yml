@@ -1,0 +1,126 @@
+---
+# pglogical_replication/tasks/verify.yml
+#
+# Verification: (1) all pglogical subscriptions report 'replicating',
+#               (2) row-count convergence across nodes (when the schema exists).
+
+- name: "pglogical(verify): Poll until all subscriptions are 'replicating' per node"
+  # Condition-based waiting: the apply worker needs a few seconds to connect &
+  # reach 'replicating'. Polling per node (until the non-replicating count == 0)
+  # replaces a fixed pause + single assert, avoiding false-negatives while the
+  # worker is still warming up. failed_when:false → let the assert below report
+  # the failure with the full status if it is still >0 after retries.
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A
+    -c "SELECT count(*) FROM pglogical.show_subscription_status() WHERE status <> 'replicating';"
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  delegate_to: "{{ item }}"
+  register: _pglogical_sub_bad
+  changed_when: false
+  failed_when: false
+  retries: "{{ pglogical_verify_retries }}"
+  delay: "{{ pglogical_verify_delay }}"
+  until: (_pglogical_sub_bad.stdout | default('1') | trim | int) == 0
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "pglogical(verify): Capture final subscription status per node"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -F '|'
+    -c "SELECT subscription_name, status FROM pglogical.show_subscription_status();"
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  delegate_to: "{{ item }}"
+  register: _pglogical_sub_status
+  changed_when: false
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "pglogical(verify): Display subscription status"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout_lines | default(['<none>']) | join('; ') }}"
+  loop: "{{ _pglogical_sub_status.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+
+- name: "pglogical(verify): Ensure all subscriptions are replicating"
+  ansible.builtin.assert:
+    that:
+      - (item.stdout | default('1') | trim | int) == 0
+    fail_msg: >-
+      Node {{ item.item }} still has {{ item.stdout | trim }} subscription(s) not
+      'replicating' after {{ pglogical_verify_retries }}x{{ pglogical_verify_delay }}s.
+      See the subscription status above. Check worker capacity
+      (SHOW max_worker_processes) & PostgreSQL logs.
+    success_msg: "All subscriptions replicating on {{ item.item }}"
+  loop: "{{ _pglogical_sub_bad.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+
+# ---------------------------------------------------------------------------
+# Row-count convergence (only when the schema exists)
+# ---------------------------------------------------------------------------
+- name: "pglogical(verify): Capture reference row-count from {{ groups['db_nodes'][0] }}"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A
+    -c "SELECT relname, n_live_tup FROM pg_stat_user_tables WHERE schemaname='public' ORDER BY relname;"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ groups['db_nodes'][0] }}"
+  register: _pglogical_ref_counts
+  changed_when: false
+  run_once: true
+
+- name: "pglogical(verify): Skip convergence when no tables exist yet"
+  ansible.builtin.debug:
+    msg: "No tables yet — convergence check skipped (verified post-seed)."
+  when: _pglogical_ref_counts.stdout | trim | length == 0
+  run_once: true
+
+- name: "pglogical(verify): Compare row-counts across nodes"
+  ansible.builtin.shell: |
+    ref_file="/tmp/pglogical_ref_{{ item }}.txt"
+    cat > "$ref_file" <<'REFEOF'
+    {% for line in _pglogical_ref_counts.stdout_lines %}
+    {{ line }}
+    {% endfor %}
+    REFEOF
+    mismatches=""
+    while IFS= read -r line; do
+      [ -z "$line" ] && continue
+      ref_table=$(echo "$line" | cut -d'|' -f1)
+      ref_count=$(echo "$line" | cut -d'|' -f2)
+      loc_count=$(psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A -c \
+        "SELECT n_live_tup FROM pg_stat_user_tables WHERE schemaname='public' AND relname='$ref_table';" 2>/dev/null | head -1)
+      if [ "$ref_count" != "$loc_count" ]; then
+        mismatches="$mismatches $ref_table(ref=$ref_count,local=$loc_count)"
+      fi
+    done < "$ref_file"
+    rm -f "$ref_file"
+    if [ -z "$mismatches" ]; then echo "CONVERGED"; else echo "MISMATCH:$mismatches"; fi
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['db_nodes'][1:] }}"
+  loop_control:
+    label: "{{ item }}"
+  register: _pglogical_convergence
+  changed_when: false
+  run_once: true
+  when: _pglogical_ref_counts.stdout | trim | length > 0
+
+- name: "pglogical(verify): Report convergence status"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout | default('SKIPPED') }}"
+  loop: "{{ _pglogical_convergence.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  run_once: true
+  when: _pglogical_ref_counts.stdout | trim | length > 0

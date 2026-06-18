@@ -1,0 +1,33 @@
+---
+# pglogical_replication/tasks/sequences.yml
+#
+# Prevent PRIMARY KEY collisions across multi-writer nodes via modulo sequence
+# sharding (node-i produces values ≡ i (mod N)). pglogical replicates literal
+# values, so per-node disjoint IDs remain globally unique.
+#
+# Safe when the schema does not exist yet (no sequences => no-op). Re-run by the
+# seeder once data is available (START computed from MAX(id)).
+
+- name: "pglogical(seq): Count sequences in the public schema"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A
+    -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='S' AND n.nspname='public';"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ groups['db_nodes'][0] }}"
+  register: _pglogical_seq_count
+  changed_when: false
+  run_once: true
+
+- name: "pglogical(seq): Skip sharding if no sequences exist yet"
+  ansible.builtin.debug:
+    msg: "No sequences yet — modulo sharding deferred (re-run by the seeder)."
+  when: _pglogical_seq_count.stdout | trim | int == 0
+  run_once: true
+
+- name: "pglogical(seq): Apply modulo sequence sharding per node"
+  ansible.builtin.include_tasks: _shard_one.yml
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  when: _pglogical_seq_count.stdout | trim | int > 0

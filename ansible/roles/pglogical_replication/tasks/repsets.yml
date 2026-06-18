@@ -1,0 +1,101 @@
+---
+# pglogical_replication/tasks/repsets.yml
+#
+# Add all TCExam tables (public schema) to the default replication set on EVERY
+# node. Repset membership is per-node in pglogical, so it must run on all nodes.
+# Safe when the schema does not exist yet (skipped if 0 tables).
+#
+# NOTE: sequences are NOT added to the repset (pgEdge recommendation for MM) —
+# cross-node ID uniqueness is handled by modulo sequence sharding (see sequences.yml).
+
+- name: "pglogical: Disable TRUNCATE replication on replication set '{{ pglogical_repset }}'"
+  # pglogical replicates TRUNCATE as QUEUED_TRUNCATE; the subscriber replays it as a
+  # per-table TRUNCATE (without CASCADE) -> FAILS on tables referenced by an FK
+  # ("cannot truncate a table referenced in a foreign key constraint") -> apply worker
+  # crash. Seed backfill uses COPY, and clean-testdata already TRUNCATEs each node
+  # directly, so disabling TRUNCATE replication is safe and prevents repeated crashes.
+  # This is set per-node (each node is the provider for its own 'default' repset).
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }}
+    -c "SELECT pglogical.alter_replication_set('{{ pglogical_repset }}', replicate_truncate := false);"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: _pglogical_truncate_off
+  changed_when: false
+  failed_when:
+    - _pglogical_truncate_off.rc != 0
+    - "'does not exist' not in (_pglogical_truncate_off.stderr | lower)"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "pglogical: Count public tables (indicates the schema exists)"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} -t -A
+    -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE';"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ groups['db_nodes'][0] }}"
+  register: _pglogical_table_count
+  changed_when: false
+  run_once: true
+
+- name: "pglogical: Skip repset addition if schema does not exist yet"
+  ansible.builtin.debug:
+    msg: >-
+      TCExam schema not present (0 tables) — replication set addition deferred.
+      Will be re-run by the seeder once schema + data are available.
+  when: _pglogical_table_count.stdout | trim | int == 0
+  run_once: true
+
+- name: "pglogical: Ensure REPLICA IDENTITY FULL for tables without PK (UPDATE/DELETE conflict detection)"
+  ansible.builtin.shell: |
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }} --set ON_ERROR_STOP=1 <<'EOSQL'
+    DO $$
+    DECLARE r RECORD;
+    BEGIN
+      FOR r IN
+        SELECT c.relname
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind = 'r'
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary
+          )
+      LOOP
+        EXECUTE format('ALTER TABLE public.%I REPLICA IDENTITY FULL', r.relname);
+        RAISE NOTICE 'REPLICA IDENTITY FULL set on %', r.relname;
+      END LOOP;
+    END $$;
+    EOSQL
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: _pglogical_repident
+  changed_when: "'REPLICA IDENTITY FULL set' in _pglogical_repident.stdout"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  when: _pglogical_table_count.stdout | trim | int > 0
+
+- name: "pglogical: Add all public tables to replication set '{{ pglogical_repset }}'"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }}
+    -c "SELECT pglogical.replication_set_add_all_tables('{{ pglogical_repset }}', ARRAY['public']);"
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: _pglogical_repset_add
+  changed_when: "'repset_add_all_tables' in _pglogical_repset_add.stdout"
+  failed_when:
+    - _pglogical_repset_add.rc != 0
+    - "'already' not in (_pglogical_repset_add.stderr | lower)"
+    - "'exists' not in (_pglogical_repset_add.stderr | lower)"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  when: _pglogical_table_count.stdout | trim | int > 0

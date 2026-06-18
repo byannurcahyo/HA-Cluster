@@ -1,0 +1,41 @@
+---
+# pglogical_replication/tasks/main.yml
+#
+# Orchestrates pglogical multi-master setup for the mm-* topologies.
+# Order: extension+node -> replication set -> subscriptions (per topology)
+#        -> modulo sequence sharding -> verification.
+#
+# Idempotent and safe to run twice: during deploy (TCExam schema not present yet,
+# table-based steps are safely skipped) and re-run by the seeder once the schema +
+# data are available (for resync + sequence conversion).
+
+- name: "pglogical: Ensure sufficient background worker capacity (DCS convergence)"
+  ansible.builtin.include_tasks: ensure_capacity.yml
+  tags: [pglogical, setup, capacity]
+
+- name: "pglogical: Set up extension + pglogical node on all DB nodes"
+  ansible.builtin.include_tasks: setup_nodes.yml
+  tags: [pglogical, setup]
+
+- name: "pglogical: Add tables to the replication set"
+  ansible.builtin.include_tasks: repsets.yml
+  tags: [pglogical, repset]
+
+- name: "pglogical: Create full-mesh subscriptions (mm-triangle)"
+  ansible.builtin.include_tasks: mm_triangle.yml
+  when: topology == 'mm-triangle'
+  tags: [pglogical, mm-triangle]
+
+- name: "pglogical: Create cascading-ring subscriptions (mm-ring)"
+  ansible.builtin.include_tasks: mm_ring.yml
+  when: topology == 'mm-ring'
+  tags: [pglogical, mm-ring]
+
+- name: "pglogical: Convert TCExam sequences to modulo sharding (globally unique IDs)"
+  ansible.builtin.include_tasks: sequences.yml
+  when: pglogical_convert_sequences | default(true)
+  tags: [pglogical, sequences]
+
+- name: "pglogical: Verify replication status & convergence"
+  ansible.builtin.include_tasks: verify.yml
+  tags: [pglogical, verify]

@@ -1,0 +1,42 @@
+---
+# pglogical_replication/tasks/mm_ring.yml
+#
+# Cascading ring ACTIVE-ACTIVE (PURE-RELAY): node2<-node1, node3<-node2, node1<-node3
+# (3 subscriptions). forward_origins='{all}' => each node RELAYS the changesets it
+# receives to the next node, so writes propagate around the ring:
+#   Write node1 -> node2 -> node3 (-> back to node1, dropped by origin-tracking)
+#   Write node2 -> node3 -> node1 (-> back to node2, dropped)
+#   Write node3 -> node1 -> node2 (-> back to node3, dropped)
+#
+# IMPORTANT NOTE (2026-06-16): forward_origins='{all}' is ONLY valid in pure-relay
+# (1 sub/node). In full-mesh (2 sub/node) '{all}' causes DUPLICATE-APPLY → divergence
+# (proven: row-count mismatch across all tables, apply worker down). Full-mesh MUST
+# use '{}' (= mm-triangle). So mm-ring = pure-relay (consistent, but collapses at
+# 100 VUs due to serial 1-hop relay apply + read-after-write). mm-triangle = reliable.
+# See memory mm-ring-readafterwrite-walwriterdelay.md.
+
+- name: "pglogical(ring): Define 3 cascading-ring subscriptions"
+  ansible.builtin.set_fact:
+    pglogical_subscriptions:
+      # node2 <- node1
+      - subscriber: "{{ groups['db_nodes'][1] }}"
+        provider_name: "{{ groups['db_nodes'][0] }}"
+        provider_fqdn: "{{ node_fqdns[groups['db_nodes'][0]] }}"
+        sub_name: "sub_{{ groups['db_nodes'][1] }}_from_{{ groups['db_nodes'][0] }}"
+        forward_origins: "{{ pglogical_ring_forward_origins }}"
+      # node3 <- node2
+      - subscriber: "{{ groups['db_nodes'][2] }}"
+        provider_name: "{{ groups['db_nodes'][1] }}"
+        provider_fqdn: "{{ node_fqdns[groups['db_nodes'][1]] }}"
+        sub_name: "sub_{{ groups['db_nodes'][2] }}_from_{{ groups['db_nodes'][1] }}"
+        forward_origins: "{{ pglogical_ring_forward_origins }}"
+      # node1 <- node3  (closes the ring)
+      - subscriber: "{{ groups['db_nodes'][0] }}"
+        provider_name: "{{ groups['db_nodes'][2] }}"
+        provider_fqdn: "{{ node_fqdns[groups['db_nodes'][2]] }}"
+        sub_name: "sub_{{ groups['db_nodes'][0] }}_from_{{ groups['db_nodes'][2] }}"
+        forward_origins: "{{ pglogical_ring_forward_origins }}"
+  run_once: true
+
+- name: "pglogical(ring): Create cascading-ring subscriptions"
+  ansible.builtin.include_tasks: _create_subscriptions.yml

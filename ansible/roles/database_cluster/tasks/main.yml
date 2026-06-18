@@ -2,26 +2,15 @@
 # ============================================================================
 # Database Cluster Setup Tasks
 # ============================================================================
-# File ini menggabungkan instalasi etcd, PostgreSQL, dan Patroni dalam satu role.
-# 
-# Urutan instalasi sangat penting:
-#   1. etcd dulu (untuk DCS - Distributed Configuration Store)
-#   2. PostgreSQL kedua (binary saja, tidak di-initialize)
-#   3. Patroni terakhir (yang akan initialize PostgreSQL)
-#
-# Catatan Pembelajaran:
-# Saya sempat coba install PostgreSQL dulu baru etcd, tapi Patroni gagal start
-# karena tidak bisa connect ke etcd. Jadi harus etcd dulu.
-# ============================================================================
+# Installs etcd, PostgreSQL, and Patroni in that order. etcd must come first:
+# Patroni requires a live DCS to bootstrap, otherwise it fails to start.
+# PostgreSQL is installed as a binary only (no initdb); Patroni bootstraps it.
 
 # ============================================================================
-# PART 1: etcd Installation
+# Part 1: etcd Installation
 # ============================================================================
-# etcd adalah distributed key-value store yang menyimpan cluster state.
-# Patroni menggunakan etcd untuk:
-# - Leader election (siapa yang jadi primary database)
-# - Configuration management (simpan config cluster)
-# - Health status (node mana yang hidup/mati)
+# etcd is the DCS Patroni relies on for leader election, cluster config, and
+# node health.
 
 - name: "[etcd] Create etcd system group"
   ansible.builtin.group:
@@ -46,7 +35,7 @@
     state: directory
     owner: etcd
     group: etcd
-    mode: "0700"  # Hanya user etcd yang bisa akses
+    mode: "0700"
   tags: [database, etcd, setup]
 
 - name: "[etcd] Create etcd config directory"
@@ -97,9 +86,9 @@
     mode: "0755"
     remote_src: true
   loop:
-    - etcd       # Main etcd daemon
-    - etcdctl    # CLI client untuk manage etcd
-    - etcdutl    # Utility untuk backup/restore
+    - etcd
+    - etcdctl
+    - etcdutl
   when: not etcd_binary.stat.exists or (etcd_installed_version.stdout is defined and etcd_version not in etcd_installed_version.stdout)
   notify: Restart etcd
   tags: [database, etcd, setup]
@@ -157,11 +146,13 @@
   ansible.builtin.command: >
     /usr/local/bin/etcdctl
     --endpoints=http://127.0.0.1:{{ etcd_client_port }}
+    --dial-timeout=5s
+    --command-timeout=10s
     endpoint health
   register: etcd_health
   changed_when: false
-  retries: 5
-  delay: 5
+  retries: 10
+  delay: 10
   until: etcd_health.rc == 0
   tags: [database, etcd, verify]
 
@@ -171,11 +162,10 @@
   tags: [database, etcd, verify]
 
 # ============================================================================
-# PART 2: PostgreSQL Installation
+# Part 2: PostgreSQL Installation
 # ============================================================================
-# Install PostgreSQL 17 dari PGDG repository.
-# PENTING: Kita tidak initialize database (tidak jalankan initdb) karena
-# Patroni yang akan handle bootstrap cluster secara otomatis.
+# Install PostgreSQL 17 from PGDG. No initdb is run here: Patroni bootstraps
+# the cluster to keep data directory lifecycle under its control.
 
 - name: "[postgresql] Install prerequisites for PostgreSQL APT repository"
   ansible.builtin.apt:
@@ -212,11 +202,22 @@
       - "postgresql-{{ postgresql_version }}"
       - "postgresql-client-{{ postgresql_version }}"
       - "postgresql-contrib-{{ postgresql_version }}"
-      - python3-psycopg2  # Library untuk Ansible manage PostgreSQL
+      - python3-psycopg2
     state: present
   tags: [database, postgresql, install]
 
-# Stop dan disable PostgreSQL service bawaan Ubuntu karena kita pakai Patroni
+# ----------------------------------------------------------------------------
+# pglogical: PGDG apt extension for mm-* active-active multi-master. Pure
+# extension (no patched PostgreSQL, unlike Spock/pgEdge). Installed on every
+# DB node before Patroni starts.
+# ----------------------------------------------------------------------------
+- name: "[pglogical] Install pglogical extension (PGDG apt)"
+  ansible.builtin.apt:
+    name: "{{ pglogical_package }}"
+    state: present
+  tags: [database, postgresql, pglogical, install]
+
+# Stop and disable the Ubuntu-packaged PostgreSQL service: Patroni owns it.
 - name: "[postgresql] Stop default PostgreSQL service"
   ansible.builtin.systemd:
     name: postgresql
@@ -235,8 +236,8 @@
   register: pg_data_initialized
   tags: [database, postgresql, configure]
 
-# Hapus data directory yang auto-created oleh apt install, tapi hanya jika
-# Patroni belum initialize. Kalau sudah ada data dari Patroni, jangan dihapus!
+# Remove the auto-created data directory only if Patroni has not bootstrapped
+# it; preserve any real Patroni-initialized cluster data.
 - name: "[postgresql] Remove auto-created PostgreSQL data directory (only if Patroni has not initialized it)"
   ansible.builtin.file:
     path: "{{ postgresql_data_dir }}"
@@ -259,13 +260,10 @@
   tags: [database, postgresql, configure]
 
 # ============================================================================
-# PART 3: Patroni Installation & Configuration
+# Part 3: Patroni Installation & Configuration
 # ============================================================================
-# Patroni adalah "otak" dari HA cluster. Dia yang mengatur:
-# - Siapa yang jadi primary (leader)
-# - Automatic failover kalau primary mati
-# - Health checking semua node
-# - Initialize database cluster pertama kali
+# Patroni orchestrates the HA cluster: leader election, automatic failover,
+# node health checking, and initial cluster bootstrap.
 
 - name: "[patroni] Install system dependencies for Patroni"
   ansible.builtin.apt:
@@ -274,12 +272,11 @@
     update_cache: yes
   tags: [database, patroni, install]
 
-# Install Patroni dalam virtual environment agar tidak bentrok dengan
-# system Python packages
+# Patroni is installed into a virtualenv to avoid conflicts with system Python.
 - name: "[patroni] Install Patroni and psycopg2 in virtualenv"
   ansible.builtin.pip:
     name:
-      - "patroni[etcd3]"  # Include etcd3 support
+      - "patroni[etcd3]"
       - "psycopg2-binary"
     virtualenv: "{{ patroni_venv_dir }}"
     virtualenv_command: python3 -m venv
@@ -293,13 +290,12 @@
     dest: "/usr/local/bin/{{ item }}"
     state: link
   loop:
-    - patroni      # Main daemon
-    - patronictl   # CLI untuk control cluster (switchover, failover, dll)
+    - patroni
+    - patronictl
   tags: [database, patroni, install]
 
-# Untuk multi-master topology (mm-ring, mm-triangle), setiap node punya
-# scope sendiri. Untuk master-slave (ms-ring, ms-triangle), semua node
-# dalam satu scope yang sama.
+# mm-* topologies give each node its own Patroni scope; ms-* topologies share
+# a single scope across all nodes.
 - name: "[patroni] Resolve Patroni scope for this host"
   ansible.builtin.set_fact:
     patroni_effective_scope: "{{ patroni_scope ~ '-' ~ inventory_hostname if topology in ['mm-ring', 'mm-triangle'] else patroni_scope }}"
@@ -311,8 +307,8 @@
   register: patroni_pg_initialized
   tags: [database, patroni, install]
 
-# Baca system ID dari etcd untuk verify apakah local data match dengan cluster
-# System ID adalah unique identifier yang di-generate saat initdb pertama kali
+# Read the cluster system ID from etcd to verify local data belongs to it.
+# The system ID is generated once at initdb and identifies the cluster.
 - name: "[patroni] Read Patroni initialize system ID from etcd"
   ansible.builtin.command: >
     etcdctl
@@ -360,7 +356,7 @@
   when: patroni_leader_pg_controldata is defined
   tags: [database, patroni, install]
 
-# Sync system ID dari leader ke etcd jika belum ada atau tidak match
+# Sync the leader system ID into etcd when missing or mismatched.
 - name: "[patroni] Reconcile DCS initialize key with current leader system ID"
   ansible.builtin.command: >
     etcdctl
@@ -406,8 +402,8 @@
   when: patroni_pg_initialized.stat.exists
   tags: [database, patroni, install]
 
-# Deteksi apakah local data mismatch dengan cluster (misalnya ada leftover
-# dari cluster lama). Kalau mismatch, kita harus hapus dan re-initialize.
+# Detect local data that does not belong to this cluster (e.g. leftovers from
+# a previous cluster). Mismatches on replicas are re-initialized.
 - name: "[patroni] Determine whether local PostgreSQL data mismatches DCS cluster"
   ansible.builtin.set_fact:
     patroni_system_id_mismatch: >-
@@ -419,8 +415,8 @@
       }}
   tags: [database, patroni, install]
 
-# SAFETY CHECK: Jangan pernah hapus data dari node yang saat ini jadi leader!
-# Kalau mismatch di leader, berarti ada masalah serius, stop execution.
+# SAFETY: never delete data on the current leader. A mismatch there signals a
+# serious state corruption and must be investigated manually.
 - name: "[patroni] Fail when leader data directory system ID mismatches DCS cluster"
   ansible.builtin.fail:
     msg: >-
@@ -433,7 +429,7 @@
     - (patroni_dcs_leader.stdout | trim) == inventory_hostname
   tags: [database, patroni, install]
 
-# Untuk replica node yang mismatch, aman untuk stop Patroni dan hapus data
+# On a mismatched replica it is safe to stop Patroni and wipe its data.
 - name: "[patroni] Stop Patroni before resetting mismatched local replica data"
   ansible.builtin.systemd:
     name: patroni
@@ -459,8 +455,8 @@
   register: patroni_pg_initialized_current
   tags: [database, patroni, install]
 
-# Clean stale state dari etcd jika data directory kosong dan tidak ada leader
-# Hanya dijalankan di node1 untuk avoid race condition
+# Clear stale DCS state when the data directory is empty and no leader exists.
+# Runs only on node1 to avoid races.
 - name: "[patroni] Clean up stale Patroni cluster state from etcd (run only on node1, only when data is absent)"
   ansible.builtin.command: >
     etcdctl
@@ -525,8 +521,7 @@
   failed_when: false
   tags: [database, patroni, service]
 
-# Restart Patroni jika data dir kosong supaya Patroni bisa initialize
-# database baru atau join ke cluster yang ada
+# Restart Patroni when the data dir was absent so it can bootstrap or rejoin.
 - name: "[patroni] Restart Patroni to pick up fresh etcd state (when data dir was absent)"
   ansible.builtin.systemd:
     name: patroni
@@ -541,7 +536,7 @@
     state: started
   tags: [database, patroni, service]
 
-# Wait sampai Patroni REST API ready (tanda bahwa Patroni sudah running)
+# Wait until Patroni's REST API responds — the signal that Patroni is ready.
 - name: "[patroni] Wait for Patroni REST API to respond"
   ansible.builtin.uri:
     url: "http://127.0.0.1:{{ patroni_rest_port }}/patroni"

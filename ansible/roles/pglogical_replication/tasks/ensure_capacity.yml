@@ -1,0 +1,110 @@
+---
+# pglogical_replication/tasks/ensure_capacity.yml
+#
+# Ensure each node has enough background worker capacity for active-active
+# pglogical BEFORE creating nodes/subscriptions.
+#
+# WHY NEEDED: the postmaster parameters (max_worker_processes,
+# max_logical_replication_workers) in `bootstrap.dcs.parameters` (patroni.yml.j2)
+# ONLY take effect when the cluster is bootstrapped for the FIRST time. On an
+# existing cluster, template changes are ignored by DCS. Without this step,
+# `make deploy-db` on an old cluster keeps using the old worker values (e.g. 4
+# from an ms-* topology), while mm-triangle full-mesh needs 2 apply workers/node
+# (≈ supervisor + manager + 2 apply + launcher). As a result the second apply
+# worker fails to register → exactly 1 'down' subscription per node.
+#
+# Strategy: PATCH /config Patroni (update DCS), then COMPARE the running values
+# vs the target. Restart Patroni ONLY when the running value is still below the
+# target — so it is idempotent (no-op when already correct / fresh bootstrap).
+
+- name: "pglogical(cap): Wait for Patroni REST API to be ready on all nodes"
+  ansible.builtin.uri:
+    url: "http://{{ hostvars[item]['ansible_host'] }}:{{ patroni_rest_port }}/patroni"
+    method: GET
+    status_code: 200
+  register: _pglogical_api_ready
+  until: _pglogical_api_ready.status == 200
+  retries: "{{ patroni_health_check_retries }}"
+  delay: "{{ patroni_health_check_delay }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "pglogical(cap): Apply worker capacity + wal_writer_delay to Patroni DCS (PATCH /config)"
+  # max_worker_processes/max_logical_replication_workers = postmaster (needs restart, handled
+  # below). wal_writer_delay = RELOADABLE: Patroni reloads it immediately, no restart. Required for
+  # mm-*: synchronous_commit=off delays commit flush until wal_writer_delay (default 200ms),
+  # raising pglogical propagation latency ~200ms/hop (compounds in the relay ring → read-after-write ~1s).
+  # 10ms lowers it to ~tens of ms/hop. DCS convergence for an existing cluster (the bootstrap
+  # template only applies on first bootstrap).
+  ansible.builtin.uri:
+    url: "http://{{ hostvars[item]['ansible_host'] }}:{{ patroni_rest_port }}/config"
+    method: PATCH
+    body_format: json
+    body:
+      postgresql:
+        parameters:
+          max_worker_processes: "{{ postgresql_max_worker_processes | int }}"
+          max_logical_replication_workers: "{{ postgresql_max_logical_replication_workers | int }}"
+          wal_writer_delay: "{{ postgresql_wal_writer_delay | default('10ms') }}"
+    status_code: [200]
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "pglogical(cap): Read currently running worker values per node"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d postgres -t -A -F '|'
+    -c "SELECT current_setting('max_worker_processes'), current_setting('max_logical_replication_workers');"
+  become: true
+  become_user: "{{ postgresql_superuser }}"
+  delegate_to: "{{ item }}"
+  register: _pglogical_running_workers
+  changed_when: false
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+
+- name: "pglogical(cap): Restart Patroni on nodes whose capacity is still insufficient"
+  ansible.builtin.systemd:
+    name: "{{ patroni_service_name | default('patroni') }}"
+    state: restarted
+  become: true
+  delegate_to: "{{ item.item }}"
+  loop: "{{ _pglogical_running_workers.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  vars:
+    _running_mwp: "{{ (item.stdout | trim).split('|')[0] | int }}"
+    _running_mlrw: "{{ (item.stdout | trim).split('|')[1] | int }}"
+  when: >-
+    (_running_mwp | int) < (postgresql_max_worker_processes | int)
+    or (_running_mlrw | int) < (postgresql_max_logical_replication_workers | int)
+  run_once: true
+  register: _pglogical_cap_restart
+
+- name: "pglogical(cap): Wait for node to return to primary after restart"
+  ansible.builtin.uri:
+    url: "http://{{ hostvars[item]['ansible_host'] }}:{{ patroni_rest_port }}/primary"
+    method: GET
+    status_code: 200
+  register: _pglogical_primary_after_cap
+  until: _pglogical_primary_after_cap.status == 200
+  retries: "{{ patroni_health_check_retries }}"
+  delay: "{{ patroni_health_check_delay }}"
+  loop: "{{ groups['db_nodes'] }}"
+  loop_control:
+    label: "{{ item }}"
+  run_once: true
+  when: _pglogical_cap_restart is changed
+
+- name: "pglogical(cap): Worker capacity summary"
+  ansible.builtin.debug:
+    msg: >-
+      Target worker = {{ postgresql_max_worker_processes }} /
+      logical = {{ postgresql_max_logical_replication_workers }};
+      restart performed: {{ _pglogical_cap_restart is changed }}.
+  run_once: true

@@ -1,0 +1,45 @@
+---
+# pglogical_replication/tasks/_shard_one.yml
+# Apply modulo sequence sharding to a single node ({{ item }}).
+# Multi-writer: INCREMENT=N, START aligned with the node's residue (≡ index mod N).
+
+- name: "pglogical(seq): Determine node index for {{ item }}"
+  ansible.builtin.set_fact:
+    _seq_node_index: >-
+      {% for node in db_node_list -%}
+        {% if node.name == item -%}{{ loop.index }}{%- endif %}
+      {%- endfor %}
+    _seq_total_nodes: "{{ groups['db_nodes'] | length }}"
+  delegate_to: "{{ item }}"
+
+- name: "pglogical(seq): Render sharding SQL for {{ item }}"
+  ansible.builtin.template:
+    src: sequence_sharding.sql.j2
+    dest: "/tmp/pglogical_seq_{{ item }}.sql"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  become: true
+  delegate_to: "{{ item }}"
+  vars:
+    node_name: "{{ item }}"
+    node_index: "{{ _seq_node_index | trim }}"
+    total_nodes: "{{ _seq_total_nodes }}"
+    _seq_mm_write_mode: "{{ mm_write_mode | default('multi-writer') }}"
+
+- name: "pglogical(seq): Run sharding SQL on {{ item }}"
+  ansible.builtin.shell: >-
+    psql -U {{ postgresql_superuser }} -d {{ tcexam_db_name }}
+    --set ON_ERROR_STOP=1 -f /tmp/pglogical_seq_{{ item }}.sql 2>&1
+  become: true
+  become_user: postgres
+  delegate_to: "{{ item }}"
+  register: _pglogical_seq_result
+  changed_when: "'Sharded sequence' in _pglogical_seq_result.stdout or 'ALTER SEQUENCE' in _pglogical_seq_result.stdout"
+
+- name: "pglogical(seq): Clean up sharding SQL file for {{ item }}"
+  ansible.builtin.file:
+    path: "/tmp/pglogical_seq_{{ item }}.sql"
+    state: absent
+  become: true
+  delegate_to: "{{ item }}"

@@ -1,0 +1,70 @@
+---
+# =============================================================================
+# pglogical_replication role defaults (uses the pglogical engine)
+# =============================================================================
+# NOTE: This role is named pglogical_replication (the wiring/orchestration is the same),
+# but its engine now uses **pglogical** (the PGDG apt package) because
+# Spock/pgEdge requires a patched PostgreSQL (rebuilt from source).
+# pglogical is a pure extension — just apt install, no PG patching needed.
+#
+# True active-active multi-master for the mm-* topologies.
+#
+# Model:
+#   - mm-triangle : full-mesh. Each node subscribes from the other 2 nodes (6 subs),
+#                   forward_origins='{}'. A write on node X goes directly to the other 2 nodes.
+#   - mm-ring     : cascading relay. node2<-node1, node3<-node2, node1<-node3
+#                   (3 subs) with RELAY forward_origins so writes propagate.
+#
+# Conflict resolution: pglogical.conflict_resolution='last_update_wins' (GUC in
+# patroni.yml.j2 + track_commit_timestamp=on). Sequences: modulo sharding.
+# =============================================================================
+
+postgresql_superuser: "postgres"
+# postgresql_superuser_password: from vault
+postgresql_port: 5432
+patroni_rest_port: 8008
+tcexam_db_name: "tcexam"
+
+# FQDN of each node for the pglogical DSN (inter-node provider/connection string)
+node_fqdns:
+  node1: "node1.byannurcahyo.my.id"
+  node2: "node2.byannurcahyo.my.id"
+  node3: "node3.byannurcahyo.my.id"
+
+# Default pglogical replication set name
+pglogical_repset: "default"
+
+# forward_origins — determines whether a node FORWARDS (relays) changesets that
+# originated from another node, or only applies the original changeset (local origin vs. other).
+#
+#  - triangle (full-mesh) = '{}' (ONLY direct origin, DO NOT relay):
+#      Each node already subscribes DIRECTLY to every other node (full mesh), so a
+#      change from node X always arrives 1-hop at all nodes. If '{all}' were used,
+#      node X's change would arrive via the direct path X->Y AND via relay X->Z->Y →
+#      DUPLICATE-APPLY (conflict/duplicate). So the mesh MUST use '{}' to prevent it.
+#
+#  - ring (cascading) = '{all}' (relay all origins):
+#      Each node subscribes to only one neighbor (node2<-node1, node3<-node2,
+#      node1<-node3). For node1's change to reach node3, node2 MUST forward (relay)
+#      the node1-origin changeset. Without '{all}', the changeset stops at 1 hop and
+#      the ring never converges. Consequence: ring propagation is 2-hop → slower.
+#
+# Default pglogical forward_origins = '{all}' (relay all origins).
+pglogical_forward_origins_meshed: "{}"
+pglogical_ring_forward_origins: "{all}"
+
+# Health-check timing (reuses the pattern of other roles)
+patroni_health_check_retries: 12
+patroni_health_check_delay: 5
+
+# Patroni service name (for restart during worker-capacity convergence)
+patroni_service_name: patroni
+
+# Subscription verification polling: wait until all are 'replicating'.
+# retries x delay = upper bound on wait time (30x5s = 150s) before failing.
+pglogical_verify_retries: 30
+pglogical_verify_delay: 5
+
+# Convert TCExam sequences to modulo sharding (per-node disjoint IDs).
+# Runs only when the schema exists (post-seed). Safe to skip during initial deploy.
+pglogical_convert_sequences: true

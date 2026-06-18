@@ -5,8 +5,8 @@
 # Topology behavior:
 #   ms-ring:     Single scope, node3 replicates from node2 (cascade)
 #   ms-triangle: Single scope, all replicas replicate from primary
-#   mm-ring:     Per-node scope for multi-master BDR-style logical replication
-#   mm-triangle: Per-node scope for multi-master BDR-style logical replication
+#   mm-ring:     Per-node scope for multi-master pglogical replication (cascading ring)
+#   mm-triangle: Per-node scope for multi-master pglogical replication (full-mesh)
 
 scope: {% if topology in ['mm-ring', 'mm-triangle'] %}{{ patroni_scope }}-{{ inventory_hostname }}{% else %}{{ patroni_scope }}{% endif %}
 
@@ -42,6 +42,12 @@ bootstrap:
       parameters:
         wal_level: {% if topology in ['mm-ring', 'mm-triangle'] %}logical{% else %}replica{% endif %}
 
+{% if topology in ['mm-ring', 'mm-triangle'] %}
+        # pglogical multi-master: extension aktif-active dengan conflict resolution.
+        # Pure extension (apt install, tanpa patch PG), berbeda dari Spock yang butuh
+        # rebuild PostgreSQL dari source.
+        shared_preload_libraries: 'pglogical'
+{% endif %}
         hot_standby: "on"
         max_connections: {{ postgresql_max_connections }}
         max_wal_senders: 10
@@ -50,6 +56,11 @@ bootstrap:
         max_worker_processes: {{ postgresql_max_worker_processes }}
         max_logical_replication_workers: {% if topology in ['mm-ring', 'mm-triangle'] %}10{% else %}4{% endif %}
 
+        # max_sync_workers_per_subscription=4: dipakai HANYA saat initial copy/backfill
+        # (COPY sinkronisasi tabel), bukan untuk apply changeset runtime. 4 cukup dan
+        # BUKAN bottleneck apply — keterbatasan throughput mm-ring berasal dari relay
+        # 2-hop + 1 apply worker serial per subscription, bukan dari jumlah sync worker.
+        # JANGAN naikkan untuk "mempercepat" replikasi runtime (tak berpengaruh di sana).
         max_sync_workers_per_subscription: 4
         logical_decoding_work_mem: "128MB"
 
@@ -77,13 +88,28 @@ bootstrap:
         checkpoint_timeout: "{{ postgresql_checkpoint_timeout }}"
         hot_standby_feedback: "{{ postgresql_hot_standby_feedback }}"
         max_parallel_maintenance_workers: "{{ postgresql_max_parallel_maintenance_workers }}"
-        synchronous_commit: {% if topology in ['mm-ring', 'mm-triangle'] %}"off"{% else %}"on"{% endif %}
+        synchronous_commit: "off"
 
+{% if topology in ['mm-ring', 'mm-triangle'] %}
+        # mm-*: pasangan synchronous_commit=off (di-set di atas) + wal_writer_delay kecil.
+        # synchronous_commit=off membuat commit lokal async/cepat, tapi propagasi logical
+        # decode (pglogical) baru terjadi setelah wal_writer flush. Dengan default 200ms,
+        # propagasi melonjak ~200ms/hop dan BERLIPAT di ring relay (2-hop) → jendela
+        # read-after-write besar (login/exam gagal saat roundrobin baca di node lain).
+        # wal_writer_delay=10ms menurunkan propagasi ke ~puluhan ms/hop tanpa mengorbankan
+        # kecepatan commit lokal. CATATAN: ini MENGURANGI, bukan menghapus, gap mm-ring —
+        # biaya relay 2-hop tetap inheren. Lihat postmortem
+        # docs/superpowers/plans/2026-06-09-mm-ring-performance-mitigation.md.
+        wal_writer_delay: "10ms"
+{% endif %}
         log_min_duration_statement: 1000
         log_checkpoints: "on"
         log_lock_waits: "on"
 {% if topology in ['mm-ring', 'mm-triangle'] %}
-        log_conflict_stats: "on"
+        # pglogical multi-master conflict resolution.
+        # Butuh track_commit_timestamp=on (di-set di atas) + shared_preload_libraries='pglogical'.
+        # last_update_wins = versi dengan commit timestamp terbaru menang.
+        pglogical.conflict_resolution: 'last_update_wins'
 {% endif %}
 
   initdb:

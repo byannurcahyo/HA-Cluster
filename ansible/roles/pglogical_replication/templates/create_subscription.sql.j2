@@ -1,0 +1,23 @@
+-- pglogical subscription {{ sub_name }}  (subscriber <- provider {{ provider_name }})
+-- forward_origins: {{ forward_origins }}
+--   '{}'    => full-mesh (mm-triangle): jangan relay, terima hanya dari provider langsung
+--   '{all}' => cascading (mm-ring): relay changeset mengelilingi ring (loop dicegah
+--              oleh origin-tracking pglogical; node asal tidak meng-apply ulang)
+-- Idempotent: drop dulu bila sudah ada.
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pglogical.subscription WHERE sub_name = '{{ sub_name }}') THEN
+    PERFORM pglogical.drop_subscription('{{ sub_name }}');
+    RAISE NOTICE 'Dropped existing subscription {{ sub_name }}';
+  END IF;
+END $$;
+
+SELECT pglogical.create_subscription(
+  subscription_name := '{{ sub_name }}',
+  provider_dsn := 'host={{ provider_fqdn }} port={{ postgresql_port }} dbname={{ tcexam_db_name }} user={{ postgresql_superuser }} password={{ postgresql_superuser_password }}',
+  replication_sets := ARRAY['{{ pglogical_repset }}'],
+  synchronize_structure := false,
+  synchronize_data := {{ sync_data | default(false) | lower }},
+  forward_origins := '{{ forward_origins }}'::text[]
+);
