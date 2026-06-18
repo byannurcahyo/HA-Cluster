@@ -30,7 +30,7 @@ This executes the unified deployment playbook (`ansible/playbooks/deploy.yml`) w
 5. **TCExam Application** — Nginx + PHP-FPM + TCExam on core node
 6. **Load Balancer** — HAProxy + exporters on core node
 7. **Monitoring Stack** — Prometheus + Grafana + Pushgateway + Nginx on separate monitoring node
-8. **Data Seeding** — Populate TCExam with Indonesian test data (1,005 users, 59 unique questions)
+8. **Data Seeding** — Populate TCExam with Indonesian test data (2,205 users = 2,200 students + 5 admins, 500 questions across 20 subjects)
 9. **Verification** — Health checks on all components and deployment summary
 
 **Note**: The Ansible structure has been refactored for simplicity (15 roles → 8 consolidated roles). Monitoring stack is deployed on separate monitoring node to isolate resources from load testing. See `ansible/roles/README.md` for details.

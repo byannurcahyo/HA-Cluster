@@ -2,10 +2,17 @@
 
 > Dokumen ini merangkum seluruh konfigurasi tuning yang diterapkan pada infrastruktur
 > HA-Cluster (ms-ring dan ms-triangle) berdasarkan analisis hasil pengujian baseline K6.
-> 
-> **Tanggal analisis**: 21-22 April 2026  
-> **Topologi target**: ms-ring, ms-triangle  
-> **Skenario pengujian**: baseline (1000 VU, 45 menit)  
+>
+> **Tanggal analisis**: 21-22 April 2026
+> **Topologi target**: ms-ring, ms-triangle
+> **Skenario pengujian**: baseline (1000 VU, 45 menit)
+>
+> **Catatan (snapshot historis):** Nilai "Sesudah" di bawah adalah snapshot tuning untuk
+> uji baseline MS tersebut. Konfigurasi infra telah berevolusi sejak saat itu — terutama
+> pool/conn sizes yang dinaikkan untuk stress test 2000 VU (lihat
+> `ansible/inventory/group_vars/core_node.yml`). Untuk konfigurasi _saat ini_, gunakan
+> file inventory + `docs/adr/` sebagai sumber kebenaran; dokumen ini dipertahankan untuk
+> rekam jejak analisis baseline MS.
 
 ---
 
@@ -253,7 +260,7 @@ backend pg_read_backend
 | `random_page_cost`            | 4.0      | **1.1**   | Optimasi untuk SSD; mendorong index scan vs sequential scan  |
 | `effective_io_concurrency`    | 1        | **200**   | SSD-aware I/O concurrency                                    |
 | `huge_pages`                  | (unset)  | **try**   | Kurangi TLB misses pada shared_buffers 512MB                 |
-| `wal_compression`             | (unset)  | **lz4**   | Kompresi WAL mengurangi I/O pada write-heavy workload        |
+| `wal_compression`             | (unset)  | **zstd**   | Kompresi WAL mengurangi I/O pada write-heavy workload        |
 | `checkpoint_completion_target`| 0.9      | **0.9**   | Sebar I/O checkpoint agar tidak terkonsentrasi (default 0.9) |
 | `checkpoint_timeout`          | 5min     | **10min** | Kurangi frekuensi checkpoint, kurangi I/O spike              |
 
@@ -279,7 +286,7 @@ bootstrap:
         effective_cache_size: 3GB
         random_page_cost: 1.1
         effective_io_concurrency: 200
-        wal_compression: lz4
+        wal_compression: zstd
         checkpoint_completion_target: 0.9
         checkpoint_timeout: 10min
 
@@ -357,7 +364,7 @@ net.ipv4.tcp_fin_timeout = 15
 | # | Komponen  | File                                               | Perubahan                                       |
 | - | --------- | -------------------------------------------------- | ----------------------------------------------- |
 | 6 | PHP JIT   | `ansible/roles/tcexam/templates/php_performance.ini.j2` | opcache.jit=1255, jit_buffer_size=128M        |
-| 7 | PostgreSQL| `ansible/roles/database_cluster/templates/patroni.yml.j2` | wal_compression=lz4, checkpoint_timeout=10min  |
+| 7 | PostgreSQL| `ansible/roles/database_cluster/templates/patroni.yml.j2` | wal_compression=zstd, checkpoint_timeout=10min  |
 | 8 | Kernel    | `ansible/inventory/group_vars/all.yml`              | tcp_slow_start_after_idle=0, tcp_fin_timeout=15 |
 
 ---

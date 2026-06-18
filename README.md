@@ -30,8 +30,8 @@ Project ini membandingkan performa failover (RTO/RPO) dan konsistensi data pada 
 |---|---|---|
 | **ms-ring** | Streaming (WAL) | node1(P) -> node2(R) -> node3(R) — cascade |
 | **ms-triangle** | Streaming (WAL) | node1(P) -> node2(R) DAN node1(P) -> node3(R) — langsung |
-| **mm-ring** | Logical | node1 -> node2 -> node3 -> node1 — sirkular |
-| **mm-triangle** | Logical | node1 <-> node2 <-> node3 — full bidirectional |
+| **mm-ring** | pglogical (active-active) | node1 -> node2 -> node3 -> node1 — sirkular |
+| **mm-triangle** | pglogical (active-active) | node1 <-> node2 <-> node3 — full bidirectional |
 
 ---
 
@@ -68,7 +68,7 @@ make help
 | **node1** | `node1.byannurcahyo.my.id` | 2 vCPU, 4GB RAM, 60GB | PostgreSQL + Patroni + etcd + Node Exporter + Postgres Exporter |
 | **node2** | `node2.byannurcahyo.my.id` | 2 vCPU, 4GB RAM, 60GB | PostgreSQL + Patroni + etcd + Node Exporter + Postgres Exporter |
 | **node3** | `node3.byannurcahyo.my.id` | 2 vCPU, 4GB RAM, 60GB | PostgreSQL + Patroni + etcd + Node Exporter + Postgres Exporter |
-| **core** | `core.byannurcahyo.my.id` | 2 vCPU, 4GB RAM, 60GB | HAProxy + TCExam (Nginx+PHP) + Exporters (push metrics ke monitoring) |
+| **core** | `core.byannurcahyo.my.id` | 4 vCPU, 8GB RAM, 60GB (di-upgrade dari 2 vCPU/4GB) | HAProxy + PgBouncer + TCExam (Nginx+PHP) + Exporters |
 | **monitoring** | `monitoring.byannurcahyo.my.id` | 1 vCPU, 2GB RAM, 40GB | Prometheus + Grafana + Pushgateway + Nginx reverse proxy |
 | **local** | `localhost` | PC lokal | K6 load tester + Ansible control node |
 
@@ -269,8 +269,8 @@ Perintah ini menjalankan `ansible/playbooks/deploy.yml` yang secara berurutan me
    - Node Exporter dan Postgres Exporter untuk metrics
 
 4. **Replication Setup** — Konfigurasi di **node1/2/3** sesuai topology:
-   - Streaming replication (MS topologies) — WAL-based physical replication
-   - Logical replication (MM topologies) — Publication/Subscription model
+   - Streaming replication (MS topologies) — WAL-based physical replication (role: `streaming_replication`)
+   - pglogical active-active (MM topologies) — extension pglogical (PGDG apt); mm-triangle = full-mesh, mm-ring = cascading relay ring (role: `pglogical_replication`)
    - Replication slots management
 
 5. **TCExam Application** — Install di **node `core`** (role: `tcexam`):
@@ -280,8 +280,7 @@ Perintah ini menjalankan `ansible/playbooks/deploy.yml` yang secara berurutan me
 
 6. **Load Balancer & Exporters** — Install di **node `core`** (role: `loadbalancer`):
    - HAProxy load balancer (R/W pool → primary, R/O pool → all nodes)
-   - HAProxy Exporter untuk metrics
-   - Push script untuk metrics → Pushgateway di monitoring VM (karena core di belakang firewall)
+   - Node Exporter (`:9100`) + HAProxy Exporter (`:9101`) untuk metrics — di-scrape langsung oleh Prometheus (UFW core membuka port tersebut); Pushgateway tersedia sebagai jalur push tambahan
 
 7. **Monitoring Stack** — Install di **monitoring VM** (role: `monitoring_stack`):
    - Prometheus untuk metrics collection
@@ -290,7 +289,7 @@ Perintah ini menjalankan `ansible/playbooks/deploy.yml` yang secara berurutan me
    - Nginx reverse proxy untuk serve Grafana dan Prometheus di port 80
 
 8. **Data Seeding** — Seed data TCExam pada **node `core`**:
-   - 1,005 users (1,000 siswa + 5 admin) dengan nama Indonesia
+   - 2,205 users (2,200 siswa + 5 admin) dengan nama Indonesia
    - 59 soal unik jaringan komputer SMK (diperluas ke 500 dengan repetisi random)
    - 5 modul pembelajaran
    - 20 subjek dengan topik TKJ/RPL
@@ -319,7 +318,7 @@ make deploy-monitoring
 # Step 3: Aplikasi TCExam + HAProxy + Exporters
 make deploy-app TOPOLOGY=ms-ring
 
-# Step 4: Seed data test (1,005 users Indonesia, 59 soal jaringan komputer)
+# Step 4: Seed data test (2,205 users Indonesia, 59 soal jaringan komputer)
 make seed TOPOLOGY=ms-ring
 
 # Step 5: Verifikasi kesehatan cluster
@@ -353,7 +352,7 @@ Playbook ini memeriksa:
 - Status Patroni REST API (role, state, scope)
 - Node mana yang menjadi PRIMARY vs REPLICA
 - Versi PostgreSQL yang berjalan
-- Status replikasi (streaming atau logical tergantung topologi)
+- Status replikasi (streaming untuk MS, pglogical active-active untuk MM)
 - Replication lag pada setiap replica
 
 ### 6.2 Quick Status via Script
@@ -400,10 +399,12 @@ psql -h core.byannurcahyo.my.id -p 5000 -U postgres -c "SELECT version();"
 
 | Scenario | VUs | Durasi | Tujuan | Kapan Gunakan |
 |----------|-----|--------|--------|---------------|
-| **Smoke** | 0→100→0 | ~3 min | Sanity check quick end-to-end | Sebelum baseline/stress test |
-| **Baseline** | 0→1000→0 | ~45 min | Performa normal & baseline metrics | Production load testing |
-| **Stress** | 0→2000→0 | ~65 min | Breaking point & degradation | Kapasitas planning |
-| **Failover** | 0→1000→0 | ~45 min | RTO/RPO saat primary failure | Disaster recovery validation |
+| **Smoke** | 0→50→0 | ~3 min (fixed) | Sanity check quick end-to-end | Sebelum baseline/stress test |
+| **Baseline** | 0→1000→0 | ~60 min default (configurable via `DURATION`) | Performa normal & baseline metrics | Production load testing |
+| **Stress** | 0→500→1000→1500→2000→2500→0 (7 stage) | ~60 min default (configurable) | Breaking point & degradation | Kapasitas planning |
+| **Failover** | 0→1000→0 | ~60 min default (configurable) | RTO/RPO saat primary failure | Disaster recovery validation |
+
+> **Catatan**: `VUS`, `DURATION` (menit, 5–120), dan `INJECT_AT` dapat di-override via `make test ... VUS=... DURATION=... INJECT_AT=...`. Smoke memiliki durasi tetap (tidak menerima `DURATION`). Ramp-up/ramp-down dihitung otomatis dari total durasi.
 
 **Penjelasan detail:**
 
@@ -877,7 +878,7 @@ python3 seed.py \
 
 | Tabel | Jumlah | Keterangan |
 |---|---|---|
-| `tce_users` | 1.005 | 1000 siswa (level 1) + 5 admin (level 10) dengan **nama Indonesia** |
+| `tce_users` | 2.205 | 2200 siswa (level 1) + 5 admin (level 10) dengan **nama Indonesia** |
 | `tce_modules` | 5 | Modul mata kuliah dalam Bahasa Indonesia |
 | `tce_subjects` | 20 | Subjek per modul (topik TKJ/RPL dalam Bahasa Indonesia) |
 | `tce_questions` | 500 | **59 soal unik** jaringan komputer SMK diulang random untuk total 500 |
@@ -1013,38 +1014,45 @@ Nilai valid untuk `SCENARIO`: `baseline`, `failover`, `stress`
 - Kedua replica langsung mereplikasi dari primary
 - Failover: node dengan LSN tertinggi dipromosikan
 
+> **Multi-master via pglogical.** Topologi mm-* memakai extension **pglogical**
+> (PGDG apt, pure extension — tanpa patch PostgreSQL) untuk active-active sejati.
+> Semua node menerima write bersamaan; konflik diselesaikan otomatis (`last_update_wins`
+> berbasis commit timestamp). Routing: HAProxy `roundrobin` ke semua node + PgBouncer
+> `session` mode. Tiap node = Patroni scope sendiri (active-active menggantikan
+> failover intra-node).
+
 ### Master-Master Ring (`mm-ring`)
 
 ```
-                Logical Replication (Circular)
-    ┌──────────┐        ┌──────────┐
-    │  node1   │──pub──>│  node2   │
+                pglogical cascading ring (relay)
+    Write node1 → node2 → node3 → (kembali ke node1, di-drop)
+    ┌──────────┐  sub   ┌──────────┐
+    │  node1   │──────► │  node2   │
     │ PRIMARY  │        │ PRIMARY  │
-    └──────────┘        └──────────┘
-         ^                   │
-         │                  pub
-        pub                  │
+    └──────────┘        └────┬─────┘
+         ▲                   │ sub (relay)
+         │ sub (relay)       ▼
          │              ┌──────────┐
          └──────────────│  node3   │
                         │ PRIMARY  │
                         └──────────┘
 ```
 
-- Semua node adalah primary, bisa menerima write
-- `origin = 'none'` mencegah loop replikasi
-- HAProxy port 5000/5001 → semua node (round-robin)
+- 3 subscription cascading; pglogical me-relay changeset mengelilingi ring,
+  origin-tracking mencegah loop tak-terhingga (yang mustahil di native).
+- Propagasi multi-hop → lag ke node terjauh lebih tinggi dibanding triangle.
 
 ### Master-Master Triangle (`mm-triangle`)
 
 ```
-            Logical Replication (Full Bidirectional)
+            pglogical full-mesh (forward_origins='{}')
+    Write di node mana pun → langsung ke 2 node lain
     ┌──────────┐<──────────>┌──────────┐
     │  node1   │            │  node2   │
     │ PRIMARY  │            │ PRIMARY  │
     └──────────┘            └──────────┘
          ^   ^                 ^   ^
          │    └───────┬────────┘   │
-         │            │            │
          v            v            v
               ┌──────────┐
               │  node3   │
@@ -1052,10 +1060,11 @@ Nilai valid untuk `SCENARIO`: `baseline`, `failover`, `stress`
               └──────────┘
 ```
 
-- 6 subscription channel (setiap node subscribe ke 2 node lain)
-- Redundansi maksimal, semua node memiliki data lengkap
+- 6 subscription channel (tiap node subscribe langsung dari 2 node lain).
+- Konvergensi tercepat (tanpa multi-hop), redundansi maksimal.
 
-Dokumentasi detail: [`docs/architecture/`](docs/architecture/)
+Dokumentasi detail: [`docs/architecture/`](docs/architecture/) · Bukti active-active:
+`scripts/failover/verify_multiwriter.py`
 
 ---
 
@@ -1095,7 +1104,7 @@ HA-Cluster/
 │   ├── config/                        # Konfigurasi environment & scenario
 │   ├── helpers/                       # Helper: auth, exam workflow, metrics
 │   ├── scenarios/                     # baseline.js, failover.js, stress.js
-│   ├── workflows/                     # read_heavy.js, write_heavy.js
+│   ├── workflows/                     # exam_workflow.js
 │   ├── thresholds.js                  # Definisi threshold global
 │   └── run.sh                         # Script runner
 ├── scripts/

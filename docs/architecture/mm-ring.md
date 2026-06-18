@@ -2,82 +2,75 @@
 
 ## Overview
 
-Circular logical replication where each node publishes changes to the next node in the ring. All nodes are writable primaries, and data flows in one direction around the ring.
+Active-active multi-master menggunakan **pglogical** dengan wiring **cascading
+ring**: tiap node subscribe dari satu pendahulu dan **me-relay** changeset ke
+node berikutnya, sehingga write menjalar mengelilingi ring:
+
+```
+Write node1 → node2 → node3 → (kembali ke node1, di-drop oleh origin-tracking)
+```
+
+Semua node menerima write (active-active). Konflik diselesaikan otomatis oleh pglogical
+(`last_update_wins`). Loop dicegah karena pglogical melacak origin tiap perubahan —
+node asal tidak meng-apply ulang perubahannya sendiri yang kembali mengelilingi ring.
+
+> Catatan: implementasi lama memakai native PostgreSQL logical replication dengan
+> `origin='any'` yang menyebabkan loop tak-terhingga pada ring. pglogical dengan
+> `forward_origins='{all}'` menggantikannya — relay changeset mengelilingi ring
+> dengan aman karena origin-tracking mencegah node asal meng-apply ulang.
+> Lihat `../adr/0001-pglogical-mm-engine.md` untuk rasional pemilihan engine.
 
 ## Diagram
 
 ```
-              ┌──────────┐
-              │  node1   │
-              │ PRIMARY  │
-              │ (P1)     │
-              └──┬───▲───┘
-        Logical  │   │  Logical
-        Pub/Sub  │   │  Pub/Sub
-                 ▼   │
-  ┌──────────┐       │       ┌──────────┐
-  │  node2   │───────┘       │  node3   │
-  │ PRIMARY  │               │ PRIMARY  │
-  │ (P2)     │──────────────►│ (P3)     │
-  └──────────┘   Logical     └──────────┘
-                 Pub/Sub
+  node1 ──(sub, forward_origins relay)──► node2
+  node2 ──(sub, forward_origins relay)──► node3
+  node3 ──(sub, forward_origins relay)──► node1   (menutup ring)
 
-  node1 ──► node2 ──► node3 ──► node1  (circular)
+  Setiap node: PRIMARY (Patroni scope sendiri) + pglogical node
 ```
 
 ## Replication Details
 
-| Property            | Value                                         |
-|---------------------|-----------------------------------------------|
-| Type                | Logical Replication (PostgreSQL native)        |
-| Mode                | Asynchronous                                   |
-| Direction           | Unidirectional ring (each node to the next)    |
-| Publications        | 1 per node (publishes all DML on shared tables)|
-| Subscriptions       | 1 per node (subscribes to the previous node)   |
-| Loop Prevention     | `origin = 'none'` on subscriptions             |
+| Property         | Value                                      |
+|------------------|---------------------------------------------|
+| Engine           | pglogical (PGDG apt, pure extension)       |
+| Mode             | Asynchronous, active-active                |
+| Wiring           | Cascading ring (3 subscription, satu arah, dengan relay) |
+| Loop prevention  | Origin-tracking pglogical (`forward_origins='{all}'`) |
+| Conflict resol.  | `pglogical.conflict_resolution = 'last_update_wins'` |
+|                  | (butuh `track_commit_timestamp = on`)      |
+| Sequences        | Modulo sequence sharding (ID disjoint per node, unik global) |
+| Repl. set        | `default` (semua tabel `public`)           |
 
-## Patroni Configuration
+## Patroni & Routing
 
-- **Separate scopes**: Each node runs its own Patroni scope (standalone primary)
-  - node1: scope `pg-node1`
-  - node2: scope `pg-node2`
-  - node3: scope `pg-node3`
-- Logical replication is configured via post-bootstrap scripts
-- Each subscription uses `origin = 'none'` to prevent infinite replication loops
-
-```sql
--- Example: node2 subscribes to node1's publication
-CREATE SUBSCRIPTION sub_node1_to_node2
-  CONNECTION 'host=node1 dbname=tcexam user=replicator'
-  PUBLICATION pub_node1
-  WITH (origin = 'none', copy_data = true);
-```
+- **Per-node scope**: tiap node = Patroni scope sendiri (`pgcluster-node1/2/3`),
+  beroperasi sebagai primary independen. pglogical berjalan di atasnya.
+- **Trade-off HA**: karena tiap logical node adalah Patroni 1-node tanpa standby,
+  TIDAK ada failover/promote intra-node. Ketahanan berasal dari active-active
+  (aplikasi bisa diarahkan ke node lain), bukan dari promote Patroni.
+- **HAProxy**: write backend `balance roundrobin` ke SEMUA node (tanpa `stick on
+  src`), `/health` check. Read backend roundrobin.
+- **PgBouncer**: pool mode `transaction` (agar roundrobin menyebar write per-transaksi).
 
 ## Failover Behavior
 
-1. **Single node fails**: The ring is broken; the node upstream of the failed node stops receiving acknowledgments but continues publishing. The node downstream loses its subscription source.
-2. **Recovery**: When the failed node recovers, subscriptions resume and catch up from the last confirmed LSN
-3. **Manual intervention**: If permanent failure, the ring must be reconfigured to skip the failed node (node upstream subscribes to node downstream instead)
+1. **Satu node gagal**: dua node tersisa tetap menerima write; relay ring terputus
+   pada node yang gagal. Aplikasi diarahkan ke node sehat (roundrobin HAProxy
+   otomatis menandai node down).
+2. **Recovery**: saat node pulih, subscription pglogical resume & catch-up; jalankan
+   `make verify`/resync bila perlu.
 
-## Pros
+## Pros / Cons
 
-- All nodes are writable — distributes write load across the cluster
-- No single primary bottleneck
-- Good for workloads with geographically partitioned writes
+**Pros:** active-active sejati; beban write tersebar; conflict resolution otomatis.
+**Cons:** propagasi multi-hop → lag ke node terjauh lebih tinggi dari triangle;
+tanpa HA intra-node; DDL tidak otomatis direplikasi (kelola via seeder/deploy).
 
-## Cons
+## Verifikasi
 
-- Potential for write conflicts if same rows are modified on multiple nodes
-- Broken ring requires manual reconfiguration
-- Only DML is replicated (DDL changes must be applied manually on all nodes)
-- Higher complexity in monitoring and troubleshooting
-- `origin = 'none'` prevents multi-hop propagation in a single subscription cycle
-
-## Expected Metrics
-
-| Metric              | Target                    |
-|---------------------|---------------------------|
-| Replication Lag     | < 100ms between adjacent nodes |
-| RTO                 | N/A (no automatic failover in ring sense) |
-| RPO                 | < 5 MB per node           |
-| Conflict Rate       | < 0.1% of transactions    |
+```bash
+PG_PASSWORD=*** python scripts/failover/verify_multiwriter.py --topology mm-ring
+```
+Membuktikan: tiap node menerima write & konvergen, serta `last_update_wins` saat konflik.

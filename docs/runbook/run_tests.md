@@ -12,11 +12,12 @@ K6 load tests simulate realistic TCExam workloads against the PostgreSQL cluster
 
 ## Available Scenarios
 
-| Scenario    | Description                                           |
-|-------------|-------------------------------------------------------|
-| `baseline`  | Normal mixed workload (reads + writes) for 5 minutes  |
-| `failover`  | Workload with a primary failure injected mid-test     |
-| `stress`    | High-concurrency stress test to find breaking points  |
+| Scenario    | Description                                           | Duration     |
+|-------------|-------------------------------------------------------|--------------|
+| `smoke`     | Quick validation (~3 min, fixed)                      | ~3 min       |
+| `baseline`  | Normal mixed workload (reads + writes)                | Configurable |
+| `failover`  | Workload with a primary failure injected mid-test     | Configurable |
+| `stress`    | High-concurrency stress test to find breaking points  | Configurable |
 
 ## Running Tests
 
@@ -24,6 +25,14 @@ K6 load tests simulate realistic TCExam workloads against the PostgreSQL cluster
 
 ```bash
 make test TOPOLOGY=ms-ring SCENARIO=baseline
+```
+
+### Custom Duration and VUs
+
+```bash
+make test TOPOLOGY=ms-ring SCENARIO=baseline VUS=500 DURATION=10
+make test TOPOLOGY=ms-ring SCENARIO=failover VUS=100 DURATION=10 INJECT_AT=4
+make test TOPOLOGY=ms-ring SCENARIO=stress DURATION=20
 ```
 
 ### Run All Scenarios for a Topology
@@ -40,32 +49,41 @@ done
 for topo in ms-ring ms-triangle mm-ring mm-triangle; do
   make switch TOPOLOGY=$topo
   make verify TOPOLOGY=$topo
-  make test TOPOLOGY=$topo SCENARIO=baseline
+  make test TOPOLOGY=$topo SCENARIO=baseline DURATION=10
 done
 ```
 
 ## Scenario Details
 
+### Smoke (`smoke`)
+
+- **Duration**: ~3 minutes (fixed)
+- **VUs**: 50 (fixed)
+- **Profile**: 30s ramp up, 2m sustain, 30s ramp down
+- **Purpose**: Quick sanity check that the stack is working
+
 ### Baseline (`baseline`)
 
-- **Duration**: 5 minutes
-- **VUs (Virtual Users)**: Ramp from 1 to 50 over 1 minute, hold for 3 minutes, ramp down over 1 minute
-- **Workload**: 70% reads (exam queries, user lookups), 30% writes (answer submissions, exam starts)
+- **Duration**: Configurable via `DURATION` (default 60m, range 5–120)
+- **VUs**: Configurable (default 1000, range 100–1000)
+- **Profile**: Adaptive ramp-up + sustained + ramp-down (auto-calculated)
+- **Workload**: 70% reads, 30% writes
 - **Purpose**: Establish performance baseline under normal load
 
 ### Failover (`failover`)
 
-- **Duration**: 5 minutes
-- **VUs**: Constant 30 VUs
-- **Failure injection**: Primary node is stopped at the 2-minute mark via `scripts/failover/inject_failure.sh`
-- **Purpose**: Measure RTO (Recovery Time Objective), error rate during failover, and data consistency after recovery
+- **Duration**: Configurable via `DURATION` (default 60m)
+- **VUs**: Configurable (default 1000, min 50)
+- **Failure injection**: Auto-injected at `INJECT_AT` (default: DURATION/3) via `scripts/failover/auto_inject.sh`
+- **Short tests (≤10m)**: Thresholds automatically relaxed
+- **Purpose**: Measure RTO, error rate during failover, and data consistency after recovery
 - **Metrics captured**: Time to first error, time to recovery, total errors during failover window
 
 ### Stress (`stress`)
 
-- **Duration**: 10 minutes
-- **VUs**: Ramp from 1 to 200 over 3 minutes, hold for 5 minutes, ramp down over 2 minutes
-- **Workload**: 50% reads, 50% writes (higher write pressure than baseline)
+- **Duration**: Configurable via `DURATION` (default 60m)
+- **Profile**: 7-stage VU pattern 0 → 500 → 1000 → 1500 → 2000 → 2500 → 0
+- **Stage duration**: DURATION / 7 (proportional scaling)
 - **Purpose**: Identify performance limits, measure max throughput, observe replication lag under pressure
 
 ## Output
@@ -74,9 +92,7 @@ Test results are saved to:
 
 ```
 docs/results/<scenario>/
-  ├── <topology>_summary.json    # K6 summary output
-  ├── <topology>_metrics.csv     # Time-series metrics
-  └── <topology>_log.txt         # Full test log
+  └── <topology>_<timestamp>.json    # K6 JSON output
 ```
 
 ## Key Metrics to Watch
@@ -84,7 +100,6 @@ docs/results/<scenario>/
 | Metric                  | Description                            |
 |-------------------------|----------------------------------------|
 | `http_req_duration`     | Request latency (p50, p95, p99)        |
-| `http_req_failed`      | Error rate                              |
-| `iterations`           | Total completed iterations              |
-| `replication_lag`      | Custom metric from Prometheus scrape    |
-| `failover_duration`    | Time from failure to recovery (failover scenario) |
+| `http_req_failed`       | Error rate                             |
+| `iterations`            | Total completed iterations             |
+| `active_sessions`       | Custom gauge for active exam sessions  |

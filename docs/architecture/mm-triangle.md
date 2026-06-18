@@ -2,92 +2,73 @@
 
 ## Overview
 
-Full-mesh bidirectional logical replication where every node publishes to and subscribes from every other node. All three nodes are writable primaries with complete data copies.
+Active-active multi-master menggunakan **pglogical** dengan wiring **full-mesh**:
+setiap node subscribe LANGSUNG dari dua node lain (6 subscription,
+`forward_origins='{}'`).
+Write di node mana pun langsung masuk ke dua node lainnya:
+
+```
+Write node1 → langsung node2 & node3
+Write node2 → langsung node1 & node3
+Write node3 → langsung node1 & node2
+```
+
+Semua node menerima write (active-active). Konflik diselesaikan otomatis oleh pglogical
+(`last_update_wins`). Karena setiap node menerima langsung dari sumber, tidak perlu
+relay (`forward_origins='{}'`) — ini mencegah duplicate-apply.
+
+> Catatan: implementasi lama memakai native PostgreSQL logical replication dengan
+> `origin='any'` pada mode multi-writer, yang menyebabkan duplicate-apply/loop pada
+> full-mesh. pglogical menggantikannya dengan model multi-master yang benar.
+> Lihat `../adr/0001-pglogical-mm-engine.md` untuk rasional pemilihan engine.
 
 ## Diagram
 
 ```
-                    ┌──────────┐
-                    │  node1   │
-                    │ PRIMARY  │
-                    │ (P1)     │
-                    └──┬───┬───┘
-              Pub/Sub  │   │  Pub/Sub
-              ┌────────┘   └────────┐
-              │                     │
-              ▼                     ▼
-       ┌──────────┐         ┌──────────┐
-       │  node2   │◄───────►│  node3   │
-       │ PRIMARY  │ Pub/Sub │ PRIMARY  │
-       │ (P2)     │         │ (P3)     │
-       └──────────┘         └──────────┘
-
-  node1 ◄──► node2  (bidirectional)
-  node2 ◄──► node3  (bidirectional)
-  node3 ◄──► node1  (bidirectional)
+            node1 (PRIMARY + pglogical node)
+           ◄────────►        ◄────────►
+       node2 ◄──────────────► node3
+  (6 subscription: tiap node subscribe dari 2 node lain, forward_origins='{}')
 ```
 
 ## Replication Details
 
-| Property            | Value                                            |
-|---------------------|--------------------------------------------------|
-| Type                | Logical Replication (PostgreSQL native)           |
-| Mode                | Asynchronous                                      |
-| Direction           | Full mesh — bidirectional between all pairs       |
-| Publications        | 1 per node (publishes all DML on shared tables)  |
-| Subscriptions       | 2 per node (subscribes to both other nodes)       |
-| Total Channels      | 6 subscription channels (2 per node x 3 nodes)    |
-| Loop Prevention     | `origin = 'none'` on all subscriptions            |
+| Property         | Value                                      |
+|------------------|---------------------------------------------|
+| Engine           | pglogical (PGDG apt, pure extension)       |
+| Mode             | Asynchronous, active-active                |
+| Wiring           | Full-mesh (6 subscription, 2 per node, tanpa relay) |
+| forward_origins  | `'{}'` (terima hanya dari provider langsung) |
+| Conflict resol.  | `pglogical.conflict_resolution = 'last_update_wins'` |
+|                  | (butuh `track_commit_timestamp = on`)      |
+| Sequences        | Modulo sequence sharding (ID disjoint per node, unik global) |
+| Repl. set        | `default` (semua tabel `public`)           |
 
-## Patroni Configuration
+## Patroni & Routing
 
-- **Separate scopes**: Each node runs its own Patroni scope (standalone primary)
-  - node1: scope `pg-node1`
-  - node2: scope `pg-node2`
-  - node3: scope `pg-node3`
-- Each node has 1 publication and 2 subscriptions
-
-```sql
--- Example: node1 setup
-CREATE PUBLICATION pub_node1 FOR ALL TABLES;
-
-CREATE SUBSCRIPTION sub_node2_to_node1
-  CONNECTION 'host=node2 dbname=tcexam user=replicator'
-  PUBLICATION pub_node2
-  WITH (origin = 'none', copy_data = false);
-
-CREATE SUBSCRIPTION sub_node3_to_node1
-  CONNECTION 'host=node3 dbname=tcexam user=replicator'
-  PUBLICATION pub_node3
-  WITH (origin = 'none', copy_data = false);
-```
+- **Per-node scope**: tiap node = Patroni scope sendiri (`pgcluster-node1/2/3`),
+  primary independen; pglogical berjalan di atasnya.
+- **Trade-off HA**: tiap logical node adalah Patroni 1-node tanpa standby → tidak
+  ada failover/promote intra-node. Ketahanan dari active-active.
+- **HAProxy**: write backend `balance roundrobin` ke SEMUA node (tanpa `stick on src`).
+- **PgBouncer**: pool mode `transaction`.
 
 ## Failover Behavior
 
-1. **Single node fails**: The remaining two nodes continue operating as a bidirectional pair; no data loss for writes on surviving nodes
-2. **Recovery**: When the failed node recovers, its subscriptions reconnect and replay missed changes from both peers
-3. **No automatic failover needed**: Since all nodes are primaries, applications can be redirected to any surviving node immediately
+1. **Satu node gagal**: dua node tersisa tetap full-mesh aktif; write berlanjut tanpa
+   gangguan, HAProxy mengarahkan ke node sehat.
+2. **Recovery**: subscription pglogical reconnect & replay dari kedua peer.
 
-## Pros
+## Pros / Cons
 
-- Maximum redundancy — all nodes have complete data at all times
-- Any node failure is transparent to the remaining cluster
-- All nodes are writable — maximum write distribution
-- Fastest convergence — each node receives data directly from every other node (no multi-hop)
+**Pros:** active-active sejati; konvergensi tercepat (langsung, tanpa multi-hop);
+redundansi maksimal; conflict resolution otomatis.
+**Cons:** trafik replikasi terbanyak (6 channel); tanpa HA intra-node; DDL tidak
+otomatis direplikasi.
 
-## Cons
+## Verifikasi
 
-- Highest conflict potential (same row modified on multiple nodes simultaneously)
-- Most replication traffic (6 subscription channels)
-- DDL must be applied manually on all nodes
-- Complex monitoring — 6 channels to track
-- Conflict resolution requires careful application design (e.g., last-write-wins, partitioned writes)
-
-## Expected Metrics
-
-| Metric              | Target                    |
-|---------------------|---------------------------|
-| Replication Lag     | < 100ms between any pair  |
-| RTO                 | ~ 0s (all nodes are primary) |
-| RPO                 | < 5 MB per node           |
-| Conflict Rate       | < 0.1% of transactions    |
+```bash
+PG_PASSWORD=*** python scripts/failover/verify_multiwriter.py --topology mm-triangle
+```
+Membuktikan: tiap node menerima write & konvergen langsung, serta `last_update_wins` saat konflik.

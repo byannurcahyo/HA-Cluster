@@ -29,8 +29,8 @@ make switch TOPOLOGY=ms-triangle
 Available topologies:
 - `ms-ring` — Master-Slave Ring (cascading replication)
 - `ms-triangle` — Master-Slave Triangle (direct replication)
-- `mm-ring` — Master-Master Ring (circular logical replication)
-- `mm-triangle` — Master-Master Triangle (full-mesh logical replication)
+- `mm-ring` — Master-Master Ring (pglogical cascading relay ring)
+- `mm-triangle` — Master-Master Triangle (pglogical full-mesh)
 
 ### Step 3: Verify the New Topology
 
@@ -40,7 +40,7 @@ make verify TOPOLOGY=ms-triangle
 
 ### Step 4: Re-seed Data (if needed)
 
-If switching between master-slave and master-master topologies, the replication method changes (physical to logical), which may require re-seeding:
+If switching between master-slave and master-master topologies, the replication method changes (physical streaming to pglogical), which may require re-seeding:
 
 ```bash
 make seed TOPOLOGY=ms-triangle
@@ -57,7 +57,7 @@ make seed TOPOLOGY=ms-triangle
 
 ## Important Notes
 
-- Switching from `ms-*` to `mm-*` topologies involves converting from physical to logical replication, which requires a full data resync
+- Switching from `ms-*` to `mm-*` topologies involves converting from physical (streaming) to pglogical replication, which requires a full data resync
 - Switching within the same replication type (e.g., `ms-ring` to `ms-triangle`) is faster and does not require data resync
 - The `reset` target can be used for a clean start if the switch encounters issues:
   ```bash

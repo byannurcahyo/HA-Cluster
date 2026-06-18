@@ -115,22 +115,26 @@ Referensi:
     - Streaming replication fan-out (2 replica langsung dari primary)
 
 - `mm-ring`:
-    - Logical replication melingkar: node1 -> node2 -> node3 -> node1
+    - **pglogical** cascading relay ring: node1 -> node2 -> node3 -> node1
+    - `forward_origins='{all}'` (3 subscription, 1 serial apply worker/node)
 
 - `mm-triangle`:
-    - Logical replication full bidirectional (6 subscription)
+    - **pglogical** full-mesh bidirectional (6 subscription, parallel apply)
 
-Logical replication menggunakan:
+MM memakai engine **pglogical** (PGDG apt, pure extension — bukan native logical
+replication, bukan Spock/pgEdge). Konfigurasi kunci:
 
-- publication `FOR ALL TABLES`
-- subscription `origin = 'none'` untuk mencegah loop
+- `shared_preload_libraries='pglogical'`, `wal_level=logical` (mm-*)
+- `pglogical.conflict_resolution='last_update_wins'` + `track_commit_timestamp=on`
+- modulo sequence sharding untuk PK unik lintas node
+- lihat `docs/adr/0001-pglogical-mm-engine.md` dan `0004-sequence-sharding-modulo.md`
 
 Referensi:
 
-- `ansible/roles/streaming_replication/tasks/main.yml`
-- `ansible/roles/logical_replication/tasks/mm_ring.yml`
-- `ansible/roles/logical_replication/tasks/mm_triangle.yml`
-- `ansible/roles/logical_replication/templates/create_subscription_ring.sql.j2`
+- `ansible/roles/streaming_replication/tasks/main.yml` (ms-*)
+- `ansible/roles/pglogical_replication/tasks/mm_ring.yml` (mm-ring)
+- `ansible/roles/pglogical_replication/tasks/mm_triangle.yml` (mm-triangle)
+- `ansible/roles/pglogical_replication/templates/` (provider/subscriber SQL, sequence sharding)
 
 ---
 
@@ -144,14 +148,14 @@ Port frontend:
 - read: `5001` (ke replica/all nodes sesuai topology)
 - stats: `7000`
 
-Konfigurasi koneksi (efektif core node):
+Konfigurasi koneksi (efektif core node, `ansible/inventory/group_vars/core_node.yml`):
 
 - `haproxy_maxconn: 4096`
-- `haproxy_server_maxconn: 300` (per backend server)
+- `haproxy_server_maxconn: 500` (per backend server)
 - `timeout connect: 5000ms`
-- `timeout client: 60000ms`
-- `timeout server: 60000ms`
-- `timeout queue: 5000ms`
+- `timeout client: 120000ms`
+- `timeout server: 120000ms`
+- `timeout queue: 10000ms`
 - health check:
     - interval `3000ms`
     - fall `3`
@@ -175,12 +179,12 @@ Referensi:
 Konfigurasi utama:
 
 - listen: `127.0.0.1:6432`
-- pool_mode: `transaction`
-- max_client_conn: `500`
-- default_pool_size: `50`
-- min_pool_size: `10`
-- reserve_pool_size: `25`
-- reserve_pool_timeout: `3`
+- pool_mode: `session` untuk mm-\*, `transaction` untuk ms-\* (override di `core_node.yml`)
+- max_client_conn: `2000`
+- default_pool_size: `250`
+- min_pool_size: `50`
+- reserve_pool_size: `100`
+- reserve_pool_timeout: `5`
 - query_wait_timeout: `120`
 
 Mapping database alias:
@@ -356,53 +360,44 @@ Referensi:
 
 ### 6.3 Workflow VU
 
-#### Read-heavy workflow
+#### Exam Workflow
 
-- Login user random (`student1..student1000`, password `password123`)
+Alur utama yang dipakai semua scenario:
+
+- Login user deterministik (berdasarkan VU ID dari pool 2200 pre-seeded student)
 - List exam
-- Start exam
-- 20 iterasi:
-    - 70% read (`fetchQuestion`)
-    - 30% write (`submitAnswer`)
+- Start exam (dengan retry)
+- Submit jawaban dalam loop sampai habis atau error
 - End exam
-- Ada circuit breaker: stop jika 3 error berturut-turut
+- Logout
 
 Referensi:
 
-- `k6/workflows/read_heavy.js`
-
-#### Write-heavy workflow
-
-- Alur sama, tetapi rasio:
-    - 60% read
-    - 40% write
-- Sleep antar operasi lebih pendek (lebih agresif)
-
-Referensi:
-
-- `k6/workflows/write_heavy.js`
+- `k6/workflows/exam_workflow.js`
 
 ### 6.4 Scenario k6 dan Durasi
 
 - `smoke`:
-    - 30s ramp up ke 100 VU
-    - 2m sustain 100 VU
+    - 30s ramp up ke 50 VU
+    - 2m sustain 50 VU
     - 30s ramp down
+    - Durasi tetap (~3m)
 
 - `baseline`:
-    - 10m ramp up ke 1000 VU
-    - 30m sustain 1000 VU
-    - 5m ramp down
+    - Durasi configurable via `DURATION` (default 60m, min 5, max 120)
+    - VUs configurable (100-1000, default 1000)
+    - Ramp-up + sustained + ramp-down dihitung otomatis
 
 - `failover`:
-    - 5m ramp up ke 1000 VU
-    - 35m sustain 1000 VU
-    - 5m ramp down
-    - workload campuran read-heavy/write-heavy
+    - Durasi configurable via `DURATION` (default 60m)
+    - VUs configurable (min 50, default 1000)
+    - Auto-inject failure pada `INJECT_AT` (default: DURATION/3)
+    - Untuk DURATION ≤ 10m: threshold lebih longgar (menggantikan failover-smoke)
 
 - `stress`:
-    - bertahap sampai 2000 VU
-    - auto abort jika degradasi berat (threshold abortOnFail)
+    - Durasi configurable via `DURATION` (default 60m)
+    - 7 stages: VU 0 → 500 → 1000 → 1500 → 2000 → 2500 → 0
+    - Durasi per stage = DURATION / 7
 
 Referensi:
 
@@ -418,7 +413,7 @@ Custom metrics yang dikumpulkan:
 - latency: `read_latency`, `write_latency`, `login_latency`
 - rate: `error_rate`, `read_success_rate`, `write_success_rate`
 - counter: `total_reads`, `total_writes`, `failed_requests`
-- gauge/trend: `active_sessions`, `failover_rto_seconds`
+- gauge/trend: `active_sessions`, `user_owner_node`
 
 Threshold global inti:
 
@@ -442,14 +437,12 @@ Referensi:
 
 Komponen failover:
 
-- `inject_failure.sh`: stop Patroni di node target
-- `record_rto.sh`: polling endpoint `/primary` untuk deteksi recovery dan hitung RTO
+- `auto_inject.sh`: stop Patroni di node target, auto-detect primary, monitor recovery, record RTO
 - `verify_consistency.py`: cek row count + checksum antar node pasca failover
 
 Referensi:
 
-- `scripts/failover/inject_failure.sh`
-- `scripts/failover/record_rto.sh`
+- `scripts/failover/auto_inject.sh`
 - `scripts/failover/verify_consistency.py`
 
 ---
@@ -482,9 +475,9 @@ Run test:
 
 ```bash
 make test TOPOLOGY=ms-ring SCENARIO=smoke
-make test TOPOLOGY=ms-ring SCENARIO=baseline
-make test TOPOLOGY=ms-ring SCENARIO=failover
-make test TOPOLOGY=ms-ring SCENARIO=stress
+make test TOPOLOGY=ms-ring SCENARIO=baseline VUS=500 DURATION=10
+make test TOPOLOGY=ms-ring SCENARIO=failover VUS=100 DURATION=10 INJECT_AT=4
+make test TOPOLOGY=ms-ring SCENARIO=stress DURATION=20
 ```
 
 Failover helper:
@@ -506,8 +499,8 @@ Referensi:
 1. Role PgBouncer tersedia dan dipakai di `deploy_app.yml` / `site.yml`, tetapi tidak dipanggil eksplisit di `deploy.yml` utama.
     - Jika memakai `make deploy` (yang mengarah ke `deploy.yml`), pastikan strategi deploy Anda memang sudah meng-cover kebutuhan PgBouncer.
 
-2. Beberapa dokumen runbook lama memiliki angka scenario yang berbeda dengan file skenario k6 terbaru.
-    - Gunakan file dalam folder `k6/scenarios/` sebagai sumber ground truth durasi/load.
+2. Semua scenario k6 mendukung konfigurasi durasi via parameter `DURATION` (kecuali smoke yang tetap ~3 menit).
+    - Gunakan `make test SCENARIO=<name> DURATION=<menit>` untuk mengatur durasi test.
 
 3. Beberapa role lama di `ansible.backup/` berisi struktur historis.
     - Struktur aktif yang dipakai saat ini adalah folder `ansible/`.

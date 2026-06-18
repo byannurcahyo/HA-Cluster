@@ -17,10 +17,14 @@
    - Replication slots management
    - Patroni configuration untuk streaming replication
 
-4. **`logical_replication/`** - Master-Master (Logical Replication)
-   - Publication & subscription setup untuk `mm-ring` / `mm-triangle`
-   - Conflict detection & resolution
-   - Loop prevention (`origin = 'none'`)
+4. **`pglogical_replication/`** - Master-Master (pglogical, active-active)
+   - Engine pglogical (PGDG apt, pure extension — bukan native logical replication,
+     bukan Spock/pgEdge yang butuh PostgreSQL di-patch)
+   - Subscription mesh (`mm-triangle`) / cascading ring (`mm-ring`)
+   - Conflict resolution `last_update_wins` + `track_commit_timestamp=on`
+   - Loop prevention via `forward_origins` (mesh `'{}'`, ring relay `'{all}'`)
+   - CATATAN: role lama `logical_replication/` (native logical replication) sudah
+     DEPRECATED dan digantikan role ini.
 
 5. **`monitoring_stack/`**
    - Prometheus metrics collection
@@ -31,7 +35,7 @@
 
 6. **`tcexam/`** 
    - TCExam Application Deployment
-   - PHP 8.3-FPM installation & tuning
+   - PHP 8.2-FPM installation & tuning
    - Nginx web server configuration
    - TCExam application setup
    - Database initialization
