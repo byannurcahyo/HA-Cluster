@@ -4,7 +4,8 @@ import { getFailoverThresholds } from '../thresholds.js';
 const vus = parseInt(__ENV.VUS || '1000', 10);
 const rampUp = Math.min(10, Math.max(3, Math.ceil(vus / 200)));
 const rampDown = 5;
-const sustained = 60 - rampUp - rampDown;
+const totalDuration = parseInt(__ENV.DURATION || '60', 10);
+const sustained = Math.max(1, totalDuration - rampUp - rampDown);
 
 export const options = {
     scenarios: {

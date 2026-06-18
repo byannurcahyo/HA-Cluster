@@ -4,7 +4,8 @@ import { getBaselineThresholds } from '../thresholds.js';
 const vus = parseInt(__ENV.VUS || '1000', 10);
 const rampUp = Math.min(10, Math.max(2, Math.ceil(vus / 100)));
 const rampDown = 5;
-const sustained = 60 - rampUp - rampDown;
+const totalDuration = parseInt(__ENV.DURATION || '60', 10);
+const sustained = Math.max(1, totalDuration - rampUp - rampDown);
 
 export const options = {
     scenarios: {

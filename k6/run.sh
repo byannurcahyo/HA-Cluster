@@ -6,6 +6,7 @@ SCENARIO="baseline"
 OUTPUT_DIR="../docs/results"
 BASE_URL=""
 VUS=""
+DURATION=""
 INJECT_AT=""
 INJECT_NODE="auto"
 DOMAIN="byannurcahyo.my.id"
@@ -34,7 +35,8 @@ usage() {
     echo "  --scenario <name>      Scenario: baseline, failover, failover-smoke, stress, smoke (default: baseline)"
     echo "  --base-url <url>       Override base URL (default: from env.js)"
     echo "  --vus <num>            Target virtual users (baseline: 100-1000, failover: any, failover-smoke: any)"
-    echo "  --inject-at <min>      Auto-inject failure at this minute mark (default: failover=20, failover-smoke=4)"
+    echo "  --duration <min>       Total test duration in minutes for baseline/failover (default: 60)"
+    echo "  --inject-at <min>      Auto-inject failure at this minute mark (default: failover=0.3*DURATION; failover-smoke=4)"
     echo "  --inject-node <node>   Node to inject failure on (default: auto = current primary)"
     echo "  --help                 Show this help message"
     echo ""
@@ -50,12 +52,27 @@ while [[ $# -gt 0 ]]; do
         --scenario) SCENARIO="$2"; shift 2;;
         --base-url) BASE_URL="$2"; shift 2;;
         --vus) VUS="$2"; shift 2;;
+        --duration) DURATION="$2"; shift 2;;
         --inject-at) INJECT_AT="${2:-}"; shift 2;;
         --inject-node) INJECT_NODE="$2"; shift 2;;
         --help) usage; exit 0;;
         *) echo "Unknown arg: $1"; exit 1;;
     esac
 done
+
+if [[ -n "$DURATION" ]]; then
+    if ! [[ "$DURATION" =~ ^[0-9]+$ ]] || [[ "$DURATION" -lt 1 ]]; then
+        echo "Error: Invalid DURATION '${DURATION}'. Must be a positive integer (minutes)."
+        exit 1
+    fi
+fi
+
+# stress has a minimum duration threshold; baseline/failover have no minimum
+# (their sustained-phase formula clamps to a safe value).
+if [[ "$SCENARIO" == "stress" ]] && [[ -n "$DURATION" ]] && [[ "$DURATION" -lt 20 ]]; then
+    echo "Error: stress DURATION must be >= 20 (minutes)."
+    exit 1
+fi
 
 if [[ ! -f "scenarios/${SCENARIO}.js" ]]; then
     echo "Error: Scenario file 'scenarios/${SCENARIO}.js' not found."
@@ -65,7 +82,9 @@ if [[ ! -f "scenarios/${SCENARIO}.js" ]]; then
 fi
 
 if [[ -z "$INJECT_AT" ]] && [[ "$SCENARIO" == "failover" ]]; then
-    INJECT_AT=25
+    # Inject at 30% of the total test duration (e.g. DURATION=10 -> t=3m).
+    _INJ_DUR="${DURATION:-60}"
+    INJECT_AT=$(python3 -c "print(round(${_INJ_DUR} * 0.3))")
 elif [[ -z "$INJECT_AT" ]] && [[ "$SCENARIO" == "failover-smoke" ]]; then
     INJECT_AT=4
 fi
@@ -105,22 +124,23 @@ fi
 
 if [[ "$SCENARIO" == "baseline" ]]; then
     RAMP_UP=$(python3 -c "import math; print(min(10, max(2, math.ceil(${VUS} / 100))))" 2>/dev/null || echo 10)
-    SUSTAINED=$(( 60 - RAMP_UP - 5 ))
-    echo " Duration : ${RAMP_UP}m ramp-up + ${SUSTAINED}m sustained + 5m ramp-down = 60m total"
-    echo " Exam     : 50 min duration, users start any time within the window"
+    TOTAL_MIN="${DURATION:-60}"
+    SUSTAINED=$(( TOTAL_MIN - RAMP_UP - 5 ))
+    echo " Duration : ${RAMP_UP}m ramp-up + ${SUSTAINED}m sustained + 5m ramp-down = ${TOTAL_MIN}m total"
+    echo " Exam     : users start any time within the ${TOTAL_MIN}m window"
 elif [[ "$SCENARIO" == "failover" ]]; then
     RAMP_UP=$(python3 -c "import math; print(min(10, max(3, math.ceil(${VUS} / 200))))" 2>/dev/null || echo 5)
-    SUSTAINED=$(( 60 - RAMP_UP - 5 ))
-    echo " Duration : ${RAMP_UP}m ramp-up + ${SUSTAINED}m sustained + 5m ramp-down = 60m total"
+    TOTAL_MIN="${DURATION:-60}"
+    SUSTAINED=$(( TOTAL_MIN - RAMP_UP - 5 ))
+    echo " Duration : ${RAMP_UP}m ramp-up + ${SUSTAINED}m sustained + 5m ramp-down = ${TOTAL_MIN}m total"
     echo " Failure  : Auto-inject at t=${INJECT_AT}m (auto-detect primary)"
-    echo " Exam     : 50 min duration, users terminated if exceeding limit"
+    echo " Exam     : users terminated if exceeding the exam time limit"
 elif [[ "$SCENARIO" == "failover-smoke" ]]; then
     echo " Duration : 30s ramp-up + 9m sustained + 30s ramp-down = ~10m total"
     echo " Failure  : Auto-inject at t=${INJECT_AT}m (auto-detect primary)"
 elif [[ "$SCENARIO" == "stress" ]]; then
-    echo " Duration : 12 stages x 5m = 60m total"
-    echo " VU Peaks : 500 -> 1000 -> 1500 -> 2000 -> 2500"
-    echo " Exam     : 50 min duration"
+    _STRESS_MIN="${DURATION:-60}"
+    echo " Duration : 5 stages (0 -> 100 -> 500 -> 1000 -> 2000 -> 0), ${_STRESS_MIN}m total"
 fi
 
 echo " Output   : $OUTPUT_FILE"
@@ -133,6 +153,9 @@ if [[ -n "$BASE_URL" ]]; then
 fi
 if [[ -n "$VUS" ]]; then
     K6_ENV_FLAGS="${K6_ENV_FLAGS} -e VUS=${VUS}"
+fi
+if [[ -n "$DURATION" ]]; then
+    K6_ENV_FLAGS="${K6_ENV_FLAGS} -e DURATION=${DURATION}"
 fi
 
 if [[ -n "$INJECT_AT" ]] && [[ "$SCENARIO" =~ ^failover ]]; then
